@@ -1,10 +1,11 @@
 4000 chained functions per source
 
 language      lines   build_ms   artifact_B      lines/sec
-word           8001         53       278528         150962
-c              4002       1178        15952           3397
-c0             4002        562       454328           7121
-go             4006        852      2810937           4702
+word           8001         76       278528         105276
+c              4002       1581        15960           2531
+c0             4002        679       470712           5894
+rust           4001       1831      4492896           2185
+go             4006        660      2819457           6070
 
 == word compiling its own 48688-line toolchain (compile+assemble+link) ==
-word.w        48688        233      2285568         208961
+word.w        48688        320      2285568         152150
