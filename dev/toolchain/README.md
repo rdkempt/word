@@ -531,9 +531,9 @@ There are five, in `.github/workflows/`.
 
 | workflow | runs on | when |
 |---|---|---|
-| `ci.yml` | `ubuntu-latest` | a pull request that isn't a draft, a push to `main`, or by hand |
+| `ci.yml` | `ubuntu-24.04` | a pull request that isn't a draft, a push to `main`, or by hand |
 | `windows.yml` | `ubuntu-latest`, then `windows-latest` | a pull request that isn't a draft, a push to `main`, or by hand |
-| `macos.yml` | `ubuntu-latest`, then `macos-14` | a pull request that isn't a draft, or a push to `main`, when either touches one of its paths; or by hand |
+| `macos.yml` | `ubuntu-latest`, then `macos-15` | a pull request that isn't a draft, or a push to `main`, when either touches one of its paths; or by hand |
 | `bench.yml` | `ubuntu-latest` | a push to `main` that changes more than the benchmark output, or by hand |
 | `release.yml` | `ubuntu-latest` | a `v*` tag (a release), a push to `main` (the rolling nightly), or by hand |
 

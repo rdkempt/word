@@ -663,7 +663,7 @@ fail as data and don't crash the program.
   |---|---|---|---|---|
   | Linux x86-64 | natively (`ci.yml`) | yes | yes | yes: local ECDSA and RSA servers, 12 must-reject chains, 12 live public hosts, the top 100 domains |
   | Linux AArch64 | under qemu-user (`ci.yml`) | yes | yes (loopback) | yes, under qemu-user: `test_tls_a64.sh` runs both suites, all three groups (two through a HelloRetryRequest), RSA and ECDSA leaves, a CertificateRequest answered with an empty Certificate, and the refusals; with verification on, chains under a local root, directly and through an intermediate, and a name that doesn't match |
-  | macOS Apple Silicon | a `macos-14` runner (`macos.yml`) | in `macos.yml`, but never run | no: not in 1.0 | no: every `net` verb answers `none` in 1.0 |
+  | macOS Apple Silicon | a `macos-15` runner (`macos.yml`) | in `macos.yml`, but never run | no: not in 1.0 | no: every `net` verb answers `none` in 1.0 |
   | Windows x86-64 | natively, on a `windows-latest` runner (`windows.yml`) | yes, natively | yes, natively | yes: a live fetch through the ROOT store and the top 100 domains, both gating; every `net` verb against a local TLS server; the whole profile against openssl and Go; 12 live public hosts, informational |
 
   The results above come from running the same suites the workflows run on my own machines: in WSL

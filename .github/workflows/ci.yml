@@ -27,7 +27,14 @@ concurrency:
 # keeps the pin readable.
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # A named image, not ubuntu-latest. When ubuntu-latest moved to 26.04 this
+    # job stopped in its first step, before any suite ran: that release has no
+    # qemu-user-static package, and the arm64 half of every suite runs under
+    # it. 24.04 is the image these suites and their oracles last passed on.
+    # Moving on means installing qemu-user there and checking each oracle's
+    # version against what the suites expect, which is a change to make on its
+    # own and not one to find out about on the day of a release.
+    runs-on: ubuntu-24.04
     # A draft pull request doesn't run the suite. Marking it ready for review
     # does, which is why `ready_for_review` is in the trigger list above.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

@@ -108,7 +108,9 @@ jobs:
 
   # The half Linux can't answer: does it run?
   macos-arm-run:
-    runs-on: macos-14
+    # GitHub retired the macos-14 image, and a job that asks for a retired
+    # image is cancelled before its first step. macos-15 is Apple Silicon too.
+    runs-on: macos-15
     # A draft pull request doesn't run this. Marking it ready for review does,
     # which is why `ready_for_review` is in the trigger list above.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
