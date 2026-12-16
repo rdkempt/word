@@ -27,7 +27,7 @@ Three things shape the rest of the language:
 - **Checked at run time.** Array bounds, integer overflow in arithmetic, division by zero and shift
   counts are all checked. A failed check stops the program with the file and line, so a bad index
   can't corrupt memory. Functions can carry `:before` and `:after` contracts.
-- **It compiles itself.** `compiler/word.w` is about 39,000 lines of word: the compiler, the x86-64
+- **It compiles itself.** `compiler/word.w` is about 41,000 lines of word: the compiler, the x86-64
   and AArch64 assemblers, and the ELF, PE and Mach-O linkers. The same file also carries the `net`
   library as text, which the compiler bundles into programs that use it, so the file is longer than
   that. `word verify` rebuilds the Linux x86-64 binary from that source and checks it's
@@ -398,7 +398,7 @@ limited to 30 s idle, 120 s in total and 64 MiB of response, and a body that end
 it declared counts as a failure.
 
 `net` works on Linux (x86-64 and arm64) and on Windows. A program that uses it builds for macOS too,
-but in 1.0.0 every net verb answers `none` there.
+but in 1.0 every net verb answers `none` there.
 
 A program that calls one of the five verbs gets the library compiled in with it, and the library
 travels inside the `word` binary. So a directory holding nothing but `word` and one `.w` file builds
@@ -520,7 +520,7 @@ crypto or new targets. Removals and changes in behaviour aren't.
 1.x doesn't freeze performance, the exact wording of diagnostics and run-time faults, the emitted
 code, the compiler's internal structure, or anything under `dev/`.
 
-What's unfinished in 1.0.0:
+What's unfinished in 1.0:
 
 - `net` doesn't work on macOS. Programs that use it build for macOS, but every net verb answers
   `none` there.

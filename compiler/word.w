@@ -30,13 +30,6 @@ is_id_start(c)
         return true
     return false
 
-is_id_cont(c)
-    if is_id_start(c)
-        return true
-    if is_digit(c)
-        return true
-    return false
-
 // The character k places past the cursor, or -1 past the end of the source.
 // The lexer calls this for every character it reads, so it stays small.
 lpeek(st, k)
@@ -114,47 +107,103 @@ read_escape(st)
     lerr(st, ln, cl, "unknown escape sequence")
     return 0
 
+// Step over the rest of the line, up to its newline or the end of the source.
+// None of what's passed is a newline, so the cursor and the column move by the
+// same count, which is what an ladv for each character would have done. A
+// comment is read with this, and a third of this file's lines are comments.
+lskip_line(st)
+    src = st[7]
+    n = len(src)
+    i = st[0]
+    j = i
+    loop j < n
+        if src[j] == 10
+            break
+        j = j + 1
+    st[0] = j
+    st[2] = st[2] + (j - i)
+
 lcomment(st)
-    loop
-        c = lpeek(st, 0)
-        if c == 0 - 1
-            break
-        if c == 10
-            break
-        ladv(st)
+    lskip_line(st)
+
+// The keyword a name of length n starting at src[a] spells, as the token
+// emit takes (its code, and for a singleton its payload in k[1]), or 0 for a
+// name that isn't one. Every keyword is two to six letters and starts with
+// one of eight, so nearly every identifier is settled by its length and first
+// letter without being compared with anything.
+lkeyword(src, a, n, k)
+    if n < 2 || n > 6
+        return 0
+    c = src[a]
+    k[1] = 0
+    if c == 105
+        if n == 2 && range_eq(src, a, a + n, "if")
+            return 8
+        return 0
+    if c == 101
+        if n == 4 && range_eq(src, a, a + n, "else")
+            return 9
+        return 0
+    if c == 108
+        if n == 4 && range_eq(src, a, a + n, "loop")
+            return 10
+        return 0
+    if c == 114
+        if n == 6 && range_eq(src, a, a + n, "return")
+            return 11
+        return 0
+    if c == 98
+        if n == 5 && range_eq(src, a, a + n, "break")
+            return 12
+        return 0
+    // The four singletons (SPEC 3.8). They're reserved words, so `true = 1` is a
+    // parse error. The payload is 0 null, 1 false, 2 true, 3 none, the same
+    // order as the tag payload codegen emits, so nothing has to translate.
+    if c == 110
+        if n == 4 && range_eq(src, a, a + n, "null")
+            return 51
+        if n == 4 && range_eq(src, a, a + n, "none")
+            k[1] = 3
+            return 51
+        return 0
+    if c == 102
+        if n == 5 && range_eq(src, a, a + n, "false")
+            k[1] = 1
+            return 51
+        return 0
+    if c == 116
+        if n == 4 && range_eq(src, a, a + n, "true")
+            k[1] = 2
+            return 51
+    return 0
 
 lident(st)
     ln = st[1]
     cl = st[2]
     start = st[0]
-    loop is_id_cont(lpeek(st, 0))
-        ladv(st)
     src = st[7]
-    n = st[0] - start
-    text = copy(src, start, start + n)
-    if text == "if"
-        emit(st, 8, 0, ln, cl)
-    else if text == "else"
-        emit(st, 9, 0, ln, cl)
-    else if text == "loop"
-        emit(st, 10, 0, ln, cl)
-    else if text == "return"
-        emit(st, 11, 0, ln, cl)
-    else if text == "break"
-        emit(st, 12, 0, ln, cl)
-    // The four singletons (SPEC 3.8). They're reserved words, so `true = 1` is a
-    // parse error. The payload is 0 null, 1 false, 2 true, 3 none, the same
-    // order as the tag payload codegen emits, so nothing has to translate.
-    else if text == "null"
-        emit(st, 51, 0, ln, cl)
-    else if text == "false"
-        emit(st, 51, 1, ln, cl)
-    else if text == "true"
-        emit(st, 51, 2, ln, cl)
-    else if text == "none"
-        emit(st, 51, 3, ln, cl)
+    slen = len(src)
+    // The name's characters are read straight off the source: letters, digits
+    // and the underscore, none of them a newline, so the column moves with the
+    // cursor.
+    j = start
+    loop j < slen
+        c = src[j]
+        if c >= 97 && c <= 122
+            j = j + 1
+        else if (c >= 65 && c <= 90) || c == 95 || (c >= 48 && c <= 57)
+            j = j + 1
+        else
+            break
+    n = j - start
+    st[0] = j
+    st[2] = st[2] + n
+    k = st[21]
+    code = lkeyword(src, start, n, k)
+    if code != 0
+        emit(st, code, k[1], ln, cl)
     else
-        emit(st, 4, text, ln, cl)
+        emit(st, 4, copy(src, start, j), ln, cl)
 
 // lerr records the first lex error and its line and column in the lexer state.
 // tokenize stops, and compile_src reports it as "file:line:col: message", the
@@ -455,10 +504,15 @@ lstring(st)
     ln = st[1]
     cl = st[2]
     ladv(st)
+    src = st[7]
+    slen = len(src)
     buf = st[9]
     n = 0
     loop
-        c = lpeek(st, 0)
+        p = st[0]
+        c = 0 - 1
+        if p < slen
+            c = src[p]
         if c == 34
             ladv(st)
             break
@@ -490,7 +544,11 @@ lstring(st)
         if c == 92
             buf[n] = read_escape(st)
         else if c < 128
-            buf[n] = ladv(st)
+            // An ordinary character, and not a newline (that was refused
+            // above): what ladv would do, without the call.
+            buf[n] = c
+            st[0] = p + 1
+            st[2] = st[2] + 1
         else
             buf[n] = lcodepoint(st)
         n = n + 1
@@ -634,15 +692,19 @@ lbad(st, ln, cl, c)
         lerr(st, ln, cl, "unexpected control character (byte " . c . ")")
 
 lline_start(st)
-    indent = 0
     sline = st[1]
-    loop
-        c = lpeek(st, 0)
-        if c == 32
-            ladv(st)
-            indent = indent + 1
-        else
+    // The line's leading spaces, counted straight off the source.
+    src = st[7]
+    slen = len(src)
+    i0 = st[0]
+    j = i0
+    loop j < slen
+        if src[j] != 32
             break
+        j = j + 1
+    indent = j - i0
+    st[0] = j
+    st[2] = st[2] + indent
     // Look past any leftover whitespace (a stray tab, the CR of a CRLF line
     // ending, trailing spaces) to decide whether this line is blank or only a
     // comment. Such a line has no indentation and emits no indent or dedent
@@ -661,11 +723,7 @@ lline_start(st)
     if c2 == 0 - 1 || c2 == 10 || (c2 == 47 && p1 == 47)
         // Skip the whole physical line: the whitespace, an optional comment
         // (which runs to the newline anyway), and the newline itself.
-        loop
-            cc = lpeek(st, 0)
-            if cc == 0 - 1 || cc == 10
-                break
-            ladv(st)
+        lskip_line(st)
         if lpeek(st, 0) == 10
             ladv(st)
         return 0
@@ -747,9 +805,11 @@ tokenize(st)
         if st[5] == 1 && st[3] == 0
             lline_start(st)
         else
-            c = lpeek(st, 0)
+            c = src[st[0]]
             if c == 32 || c == 9 || c == 13
-                ladv(st)
+                // what ladv does for a character that isn't a newline
+                st[0] = st[0] + 1
+                st[2] = st[2] + 1
             else if c == 10
                 lnewline(st)
             else if c == 47 && lpeek(st, 1) == 47
@@ -968,6 +1028,18 @@ lcount(lst)
 
 lget(lst, i)
     return lst[i + 1]
+
+// mget(m, k) -> what map `m` holds for `k`, or 0 when it holds nothing. One
+// lookup, where `if !has(m, k)` and then `m[k]` is two, and the compiler's
+// tables are asked millions of times. A missing key reads as none, and the
+// bootstrap seed, which has no none, reads it as 0 (bootstrap/codegen.py), so
+// asking through kind() gives 0 under both. It's only for a table that never
+// holds 0 or none as a value, since a caller can't tell those from a miss.
+mget(m, k)
+    v = m[k]
+    if kind(v) == "none"
+        return 0
+    return v
 
 is_level_op(level, code)
     if level == 0
@@ -1592,7 +1664,7 @@ pprogram(ps)
             imps = ladd_grow(imps, imp)
         else
             break
-    items = mklist(8192)
+    items = mklist(64)
     loop !pcheck(ps, 0)
         if ps[3] != 0
             break
@@ -1901,9 +1973,7 @@ func_lookup(an, name)
     fidx = an[13]
     if fidx == 0
         return 0
-    if !has(fidx, name)
-        return 0
-    return fidx[name]
+    return mget(fidx, name)
 
 mf_lookup(an, name)
     mf = an[2]
@@ -3622,9 +3692,7 @@ fn_is_known(cg, name)
         return 0
     // A miss would read as `none`, and every caller here asks `== 1`, so a
     // miss becomes 0.
-    if !has(fns, name)
-        return 0
-    return fns[name]
+    return mget(fns, name)
 
 // A frame's env maps each name to its home (add_env), so finding one is a hash
 // and not a walk. A walk made a function with 20,000 locals quadratic to
@@ -3661,15 +3729,6 @@ reg32(s)
 // is_byte_blob is worked out again at each use instead of being recorded, so
 // prepass_literals and the call site can't disagree about which literals went
 // into the pool as bytes. The pool's offsets depend on them agreeing.
-hex_val(c)
-    if c >= 48 && c <= 57
-        return c - 48
-    if c >= 97 && c <= 102
-        return c - 87
-    if c >= 65 && c <= 70
-        return c - 55
-    return 0 - 1
-
 is_byte_blob(e)
     if e[0] != 17
         return false
@@ -3687,22 +3746,42 @@ is_byte_blob(e)
         return false
     if n % 2 != 0
         return false
+    // The hex digits, tested here instead of through hex_val: the bundled net
+    // library is 560,000 of them, and this is asked of each blob several
+    // times.
     i = 0
     loop i < n
-        if hex_val(t[i]) < 0
+        c = t[i]
+        if c < 48 || c > 102
             return false
+        if c > 57 && c < 97
+            if c < 65 || c > 70
+                return false
         i = i + 1
     return true
 
 // The blob's bytes, decoded from the literal's hex.
 blob_bytes(e)
     t = lget(e[2], 0)[1]
-    n = idiv(len(t), 2)
+    n = len(t) >> 1
     b = bytes(n)
     i = 0
+    j = 0
     loop i < n
-        b[i] = hex_val(t[i * 2]) * 16 + hex_val(t[i * 2 + 1])
+        hi = t[j]
+        lo = t[j + 1]
+        // is_byte_blob has checked that both are hex digits
+        if hi > 57
+            hi = (hi & 15) + 9
+        else
+            hi = hi - 48
+        if lo > 57
+            lo = (lo & 15) + 9
+        else
+            lo = lo - 48
+        b[i] = hi * 16 + lo
         i = i + 1
+        j = j + 2
     return b
 
 // Where this literal sits in the pool. prepass_literals wrote it into the node
@@ -3871,6 +3950,275 @@ cg_arith_kind(cg, e)
     // % and the bitwise and shift operators are integer.
     return 0
 
+// ---- where a statement's line is kept ---------------------------------------
+//
+// A fault names the line of the statement that raised it (SPEC 10.2). On
+// x86-64 every function keeps the line of its running statement in its own
+// frame, in the four bytes at [rbp - 8] (line_slot), and the fault routines
+// read it from there (rt_curline).
+//
+// It used to be one global, cur_line, that every statement of every function
+// wrote. A call then left the callee's last line in it, so the caller put its
+// own back after every call that something in the statement could still fault
+// after: 1,531 of the 13,775 line stores in this compiler's own code were
+// that. A slot in the frame is the caller's own and nothing a callee does can
+// change it, so those stores are gone, and the ones left are 7 bytes where
+// the rip-relative store was 11. The compiler's binary came out 3% smaller,
+// and the code it generates for itself runs 2.5% faster. A loop that calls a
+// function on every pass stores a line on every pass, and gains more: vecmath
+// runs 14% faster.
+//
+// What the rest of the compiler does to make that hold:
+//   - rbp is the frame of the running function whenever a fault can be raised,
+//     all the way down through the runtime. The runtime leaves rbp alone. The
+//     Windows shims that realign the stack around a Win32 call are the
+//     exception (w_syscall, w_argptr and two blocks of rt_init), and nothing
+//     faults while one of them holds it. test_abi_regs.sh checks both halves
+//     of that in the runtime as it's emitted.
+//   - A prologue's stack guard fires before the function has a line of its
+//     own, and reports the call that went too deep: rt_stack steps back to the
+//     caller's frame first.
+//   - A guard emitted ahead of the prologue (fg_guard) runs on the caller's
+//     frame, so it stores nothing there. The one fault it can raise goes
+//     through a stub that writes the line on its way out.
+//   - _start gives the top level a frame to be called from (base_frame), whose
+//     line is 1, so a fault before the first statement still reads a slot.
+//   - The bundled net library stores no line and its functions have no slot
+//     (cg[71]): a fault inside it reports the program's statement that called
+//     in (stmt_line_plan). That line travels in cur_line, which is 0 except
+//     while the library runs (lib_enter, lib_leave), and rt_curline reads it
+//     ahead of the slot.
+//   - A contract wrapper is called like the function it wraps, so it starts
+//     with its caller's line in its slot (emit_wrapper).
+//
+// The slot is one more word in every frame. Two things pay for it. A frame is
+// no longer rounded up to sixteen bytes, and a local that lives in a register
+// no longer keeps a slot it never used (mkframe), so the frames of this
+// compiler's functions add up to 4% less than they did. And where a
+// function's first statement stores its line, the prologue pushes it, which
+// takes the slot and fills it in one instruction (emit_frame). A function
+// with no local and no pinned register still pays: its frame was nothing and
+// is now eight bytes, so the smallest recursive function goes a quarter less
+// deep before the stack runs out.
+//
+// The arm64 backend still stores every line in cur_line and puts it back after
+// a call (a64_line_restore).
+line_slot()
+    return "[rbp - 8]"
+
+// Is `name` one of the bundled library's functions? cg[72] holds their names,
+// or 0 for a program that carries no library.
+lib_fn(cg, name)
+    m = cg[72]
+    if m == 0
+        return 0
+    return mget(m, name)
+
+// Around a call from the program into the library: cur_line takes the calling
+// statement's line, which that statement stored in its slot, and goes back to
+// 0 when the call returns. rax is free on the way to a call, with the
+// arguments already pushed. On the way back it holds the answer, so the 0 is
+// written as a constant.
+lib_enter(cg)
+    asmput("    mov eax, " . line_slot())
+    asmput("    mov [rip+cur_line], rax")
+    return 0
+
+lib_leave(cg)
+    asmput("    mov qword ptr [rip+cur_line], 0")
+    return 0
+
+// ---- a fault's line, without a store on the way ----------------------------
+//
+// A fault reports the line of the statement that raised it (SPEC 10.2), and
+// the plain way to know it is to store the line before every statement that
+// can fault (gen_stmt), into the function's line slot (line_slot). That store
+// is on the path of every such statement, whether or not it ever faults: a
+// 7-byte instruction, and a memory write beside the one or two the statement
+// came to make. In a loop whose body is a store and an add, it was a third of
+// the work: sieve ran 20% faster with the stores taken out, and this compiler
+// 7%.
+//
+// So a statement that calls nothing keeps its line in a register instead.
+// `mov r9d, <line>` costs no memory write, and each fault the statement can
+// raise jumps to a stub that writes r9 to the line slot and goes on to the
+// fault routine. There's one stub for each fault routine a function uses,
+// after its last `ret`, shared by every statement in it (cg[67]).
+//
+// r9 is free for this: nothing the code generator emits in line uses it. The
+// runtime does, so the scheme stops at a call. A statement qualifies only if
+// its in-line code makes none (lnr_stmt), and where one of its out-of-line
+// paths calls a helper (float arithmetic, a comparison of regions, a map read
+// or write), that path stores the line in the slot first and loads r9 again
+// before it comes back (lnr_later, lnr_back).
+//
+// Only a statement inside a loop is emitted this way (cg[69] counts the loops
+// around the one being emitted). The store costs something each time it runs,
+// and the register costs bytes at each place it's used: the stubs, and the
+// extra instructions on the out-of-line paths. Outside a loop a statement runs
+// once a call, the store was never what its time went on, and the bytes would
+// be all it got. (Emitted everywhere, this made the compiler's own binary 4%
+// bigger and no faster, and sieve 15% faster either way.)
+//
+// cg[66] is the line of the statement being emitted this way, or 0, and then
+// every fault jump is the plain `jcc rt_...` it always was. The arm64 backend
+// doesn't do this.
+
+// A jump to a fault routine, from the statement's in-line code.
+fj(cg, jcc, target)
+    if cg[66] == 0
+        asmput("    " . jcc . " " . target)
+        return 0
+    asmput("    " . jcc . " " . lnr_stub(cg, target))
+    return 0
+
+// The same from an out-of-line path that has made no call, so r9 still holds
+// the line.
+fj_later(cg, jcc, target)
+    if cg[66] == 0
+        emlater(cg, "    " . jcc . " " . target)
+        return 0
+    emlater(cg, "    " . jcc . " " . lnr_stub(cg, target))
+    return 0
+
+// This function's stub for one fault routine: its label, made the first time
+// it's asked for. The stub itself is written out by lnr_flush once the
+// function is done, from the list in cg[68] (label, routine, label, ...). It
+// can't go into the deferred lines here, because the jump asking for it may be
+// in the middle of a deferred path of its own, and the stub would land inside
+// that path.
+lnr_stub(cg, target)
+    m = cg[67]
+    l = mget(m, target)
+    if kind(l) == "number"
+        l = new_label(cg)
+        m[target] = l
+        cg[68] = ladd_grow(cg[68], l)
+        cg[68] = ladd_grow(cg[68], target)
+    return l
+
+// The stubs the function just emitted asked for, after its deferred lines.
+lnr_flush(cg)
+    lst = cg[68]
+    i = 0
+    loop i < lcount(lst)
+        asmput(lget(lst, i) . ":")
+        asmput("    mov " . line_slot() . ", r9d")
+        asmput("    jmp " . lget(lst, i + 1))
+        i = i + 2
+
+// At the top of an out-of-line path that calls a helper: the line goes into
+// the slot, since the helper can fault and will overwrite r9. It's written
+// from r9, which holds it on every way into such a path: the statement loaded
+// it, and any path like this one that ran before loaded it again on its way
+// back (lnr_back). The one place r9 may not hold it is the test of a loop
+// that loaded r9 once, ahead of its first pass (cg[70], see gen_loop): there
+// the line is written as a constant.
+lnr_later(cg)
+    if cg[66] != 0
+        if cg[70] == 1
+            emlater(cg, "    mov dword ptr " . line_slot() . ", " . cg[66])
+        else
+            emlater(cg, "    mov " . line_slot() . ", r9d")
+    return 0
+
+// And before that path goes back to the statement's in-line code, r9 gets the
+// line again. A `mov` leaves the flags alone, so this can sit between a
+// compare and the jump that reads it.
+lnr_back(cg)
+    if cg[66] != 0
+        emlater(cg, "    mov r9d, " . cg[66])
+    return 0
+
+// Can every fault this expression can raise be reported through r9? That
+// means its in-line code makes no call: literals, locals that aren't raw
+// floats, indexing of something that isn't known to be a map, comparisons that
+// aren't float comparisons, and the arithmetic and bit operators on operands
+// that are integers or unknown, which is every shape gen_binary settles in
+// line. `/` is left out (an inexact division calls its float helper in line),
+// and so are `.` and every call.
+lnr_expr(cg, e)
+    k = e[0]
+    if k == 11 || k == 12 || k == 21
+        return 1
+    if k == 13
+        if is_float_local(cg, e[1])
+            return 0
+        return 1
+    if k == 14
+        op = e[1]
+        if op == "." || op == "/"
+            return 0
+        if lnr_expr(cg, e[2]) == 0
+            return 0
+        if lnr_expr(cg, e[3]) == 0
+            return 0
+        if op == "&&" || op == "||"
+            return 1
+        lk = cg_kind(cg, e[2])
+        rk = cg_kind(cg, e[3])
+        if is_cmp_op(op)
+            if lk == 3 || rk == 3
+                return 0
+            return 1
+        if (lk == 0 || lk == 2) && (rk == 0 || rk == 2)
+            return 1
+        return 0
+    if k == 15
+        if lnr_expr(cg, e[2]) == 0
+            return 0
+        if e[1] == "!"
+            return 1
+        // `-` and `~` call nothing on a proved integer, or in a program with
+        // no float code at all
+        if cg_kind(cg, e[2]) == 0 || cg[14] == 0
+            return 1
+        return 0
+    if k == 16
+        if lnr_expr(cg, e[1]) == 0
+            return 0
+        if lnr_expr(cg, e[2]) == 0
+            return 0
+        bk = cg_kind(cg, e[1])
+        if bk == 1 || bk == 2
+            return 1
+        return 0
+    return 0
+
+// The same question of a statement: an assignment, an indexed store, the test
+// of an `if` or a `loop`, or a `return` of a tagged value outside a hook.
+lnr_stmt(cg, s)
+    k = s[0]
+    if k == 4
+        if is_float_local(cg, s[1])
+            return 0
+        return lnr_expr(cg, s[2])
+    if k == 5
+        t = s[1]
+        if t[0] == 13
+            if is_float_local(cg, t[1])
+                return 0
+            return lnr_expr(cg, s[2])
+        if t[0] == 16
+            if lnr_expr(cg, t[1]) == 0
+                return 0
+            if lnr_expr(cg, t[2]) == 0
+                return 0
+            bk = cg_kind(cg, t[1])
+            if bk != 1 && bk != 2
+                return 0
+            return lnr_expr(cg, s[2])
+        return 0
+    if k == 6 || k == 7
+        if s[1] == 0
+            return 0
+        return lnr_expr(cg, s[1])
+    if k == 8
+        if cg[5] == 1 || cg[28] == 1 || s[1] == 0
+            return 0
+        return lnr_expr(cg, s[1])
+    return 0
+
 // Fault unless the word in `reg` is a number: an integer (any odd word) or a
 // float (tag 010). A region (000), a map (100) and a singleton (110) all fault.
 //
@@ -3890,22 +4238,22 @@ numcheck(cg, reg)
     // question (a float, tag 010, passes, and a region, a map or a singleton
     // faults) and leaves the tag in r10, which rt_numfault reads to say what
     // arrived.
-    asmput("    test " . reg . ", 1")
+    asmput("    test " . reg8(reg) . ", 1")
     asmput("    jnz " . lbl)
     asmput("    mov r10, " . reg)
     asmput("    and r10, 7")
     asmput("    cmp r10, 2")
-    asmput("    jne rt_numfault")
+    fj(cg, "jne", "rt_numfault")
     asmput(lbl . ":")
 
 // The low three bits are tested in place, not masked out, so r10 still holds
 // the whole word when rt_regfault reads it to say what arrived. The tag alone
 // can't tell the four singletons apart (all four are 110). `test r10b, 7` is
 // four bytes, the same as `and r10, 7`.
-regcheck(reg)
+regcheck(cg, reg)
     asmput("    mov r10, " . reg)
     asmput("    test r10b, 7")
-    asmput("    jnz rt_regfault")
+    fj(cg, "jnz", "rt_regfault")
 
 // The two things that can go wrong in a division, guarded on the tagged
 // divisor in rcx: a zero divisor, and MIN / -1, whose quotient is one past the
@@ -3918,14 +4266,14 @@ regcheck(reg)
 divguard(cg, rv)
     if rv <= 0
         asmput("    cmp rcx, 1")
-        asmput("    je rt_div0")
+        fj(cg, "je", "rt_div0")
     if rv < 0
         lbl = new_label(cg)
         asmput("    movabs r11, 0x8000000000000001")
         asmput("    cmp rax, r11")
         asmput("    jne " . lbl)
         asmput("    cmp rcx, -1")
-        asmput("    je rt_overflow")
+        fj(cg, "je", "rt_overflow")
         asmput(lbl . ":")
 
 // The right operand's value when it's an integer literal, or -1 when it's
@@ -4386,6 +4734,116 @@ flit_index(cg, m, ex)
     cg[29] = ladd_grow(pool, e)
     return lcount(cg[29]) - 1
 
+// ---- asmput of a literal ----
+//
+// `asmput("    mov rax, rbx")` is how this compiler writes the runtime it
+// embeds: about 16,500 lines, each one a string literal that does nothing but
+// go to sys.asmput, which copies its bytes into the emit buffer. As ordinary
+// literals they were 8 bytes a character in the pool (3.3 MB of this binary's
+// 5.4, copied into place every time it starts), a call apiece, and a `.quad`
+// for every character when the compiler builds itself.
+//
+// Two things change that, and neither can be seen from the program. Such a
+// literal goes into the pool byte-backed, a byte a character: rt_asmput reads
+// either backing, and it's the literal's only reader. And a run of these
+// calls, one statement after another, becomes a single call with the lines
+// joined by newlines, since each call ends its line with one anyway: the emit
+// buffer receives the same bytes in the same order.
+//
+// It applies to sys.asmput only (a program's own function named asmput is an
+// ordinary call), and only to a literal whose every element is a byte, since
+// the buffer keeps the low byte of anything else.
+is_asmput_lit(cg, e)
+    if e[0] != 17
+        return false
+    if e[1] != "asmput"
+        return false
+    args = e[2]
+    if lcount(args) != 1
+        return false
+    a = lget(args, 0)
+    if a[0] != 12
+        return false
+    if fn_is_known(cg, "asmput") == 1
+        return false
+    t = a[1]
+    i = 0
+    loop i < len(t)
+        if t[i] > 255
+            return false
+        i = i + 1
+    return true
+
+// Join every run of adjacent asmput-literal statements in a statement list,
+// and in the blocks under it, into one statement each. The first statement of
+// a run is kept, with its literal replaced by the whole run's text, and the
+// list closes up over the rest.
+merge_asmputs(cg, stmts)
+    n = lcount(stmts)
+    w = 0
+    i = 0
+    loop i < n
+        s = lget(stmts, i)
+        j = i + 1
+        if s[0] == 10 && is_asmput_lit(cg, s[1])
+            total = len(lget(s[1][2], 0)[1])
+            loop j < n
+                s2 = lget(stmts, j)
+                if s2[0] != 10
+                    break
+                if !is_asmput_lit(cg, s2[1])
+                    break
+                total = total + 1 + len(lget(s2[1][2], 0)[1])
+                j = j + 1
+            if j > i + 1
+                all = text(total)
+                p = 0
+                m = i
+                loop m < j
+                    t = lget(lget(stmts, m)[1][2], 0)[1]
+                    if m > i
+                        all[p] = 10
+                        p = p + 1
+                    q = 0
+                    loop q < len(t)
+                        all[p + q] = t[q]
+                        q = q + 1
+                    p = p + len(t)
+                    m = m + 1
+                lget(s[1][2], 0)[1] = all
+        else
+            merge_asmputs_in(cg, s)
+        stmts[w + 1] = s
+        w = w + 1
+        i = j
+    stmts[0] = w
+
+// The same for the blocks one statement holds: an if's two arms, a loop's
+// body, a for-each's body.
+merge_asmputs_in(cg, s)
+    k = s[0]
+    if k == 6
+        merge_asmputs(cg, s[2])
+        if s[3] != 0
+            merge_asmputs(cg, s[3])
+    else if k == 7
+        merge_asmputs(cg, s[2])
+    else if k == 20
+        merge_asmputs(cg, s[3])
+
+// Every function body, hook body and top-level block of the program.
+merge_asmput_items(cg, items)
+    i = 0
+    loop i < lcount(items)
+        it = lget(items, i)
+        if it[0] == 2
+            merge_asmputs(cg, it[3])
+        else if it[0] == 3
+            merge_asmputs(cg, it[2])
+        else
+            merge_asmputs_in(cg, it)
+        i = i + 1
+
 prepass_literals(cg, node)
     k = node[0]
     if k == 19
@@ -4428,6 +4886,25 @@ prepass_literals(cg, node)
             b = blob_bytes(node)
             off = cg[6]
             lget(node[2], 0)[4] = off + 16
+            cg[4] = ladd_grow(cg[4], b)
+            cg[47] = ladd_grow(cg[47], 1)
+            pad = len(b)
+            if pad % 8 != 0
+                pad = pad + (8 - (pad % 8))
+            cg[6] = cg[6] + 24 + pad
+            return 0
+        if is_asmput_lit(cg, node)
+            // The line is a blob too (see is_asmput_lit): the same header and
+            // the same rounding, and the bytes are the literal's elements.
+            a = lget(node[2], 0)
+            t = a[1]
+            b = bytes(len(t))
+            i = 0
+            loop i < len(t)
+                b[i] = t[i]
+                i = i + 1
+            off = cg[6]
+            a[4] = off + 16
             cg[4] = ladd_grow(cg[4], b)
             cg[47] = ladd_grow(cg[47], 1)
             pad = len(b)
@@ -4509,7 +4986,7 @@ gen_unary(cg, e)
                 numcheck(cg, "rax")
             asmput("    neg rax")
             asmput("    add rax, 2")
-            asmput("    jo rt_overflow")
+            fj(cg, "jo", "rt_overflow")
             asmput("    jmp " . dn)
             asmput(fl . ":")
             asmput("    call rt_fneg")
@@ -4519,14 +4996,14 @@ gen_unary(cg, e)
             numcheck(cg, "rax")
         asmput("    neg rax")
         asmput("    add rax, 2")
-        asmput("    jo rt_overflow")
+        fj(cg, "jo", "rt_overflow")
     else if op == "~"
         if cg_kind(cg, e[2]) != 0
             numcheck(cg, "rax")
         // `~` is integer-only (SPEC 3.3), and numcheck lets a float (tag 010)
         // through, so reject one the way `%` does.
         if cg[14] == 1 && cg_kind(cg, e[2]) != 0
-            floatreject("rax")
+            floatreject(cg, "rax")
         asmput("    not rax")
         asmput("    or rax, 1")
     else if op == "!"
@@ -4568,12 +5045,82 @@ is_leaf_operand(cg, e)
 gen_leaf_into(cg, e, reg)
     k = e[0]
     if k == 11
-        asmput("    movabs " . reg . ", " . (e[1] * 2) + 1)
+        lit_mov(reg, (e[1] * 2) + 1)
     else if k == 12
         off = lit_lookup(cg, e)
         asmput("    movabs " . reg . ", " . region_addr_str(off))
     else
         asmput("    mov " . reg . ", " . env_lookup(cg, e[1]))
+
+// The low byte of a 64-bit general register, for a test of its tag bits:
+// `test cl, 1` is three bytes where `test rcx, 1` is seven, and it reads the
+// same bit.
+reg8(r)
+    if r == "rax"
+        return "al"
+    if r == "rcx"
+        return "cl"
+    if r == "rdx"
+        return "dl"
+    if r == "rbx"
+        return "bl"
+    if r == "rsi"
+        return "sil"
+    if r == "rdi"
+        return "dil"
+    return r . "b"
+
+// The 32-bit name of a 64-bit general register.
+gpr32(r)
+    if r == "rax"
+        return "eax"
+    if r == "rcx"
+        return "ecx"
+    if r == "rdx"
+        return "edx"
+    if r == "rbx"
+        return "ebx"
+    if r == "rsi"
+        return "esi"
+    if r == "rdi"
+        return "edi"
+    return r . "d"
+
+// Load the constant word `v` into a register with the shortest instruction
+// that holds it. A value from 0 to 2^31 - 1 is a 32-bit move, which clears
+// the top half: five bytes where movabs is ten, and nearly every literal in a
+// program is that small. A negative one that fits 32 bits is the
+// sign-extended seven-byte form, and only what's left needs all ten.
+lit_mov(reg, v)
+    if v >= 0 && v <= 2147483647
+        asmput("    mov " . gpr32(reg) . ", " . v)
+    else if v < 0 && v >= 0 - 2147483648
+        asmput("    mov " . reg . ", " . v)
+    else
+        asmput("    movabs " . reg . ", " . v)
+
+// Push a call's argument straight from where it is, when it's a small integer
+// literal or a local: `push 7`, `push rbx`, `push qword ptr [rbp - 8]`. Most
+// arguments are one of those, and each used to be a move into rax and a push
+// of rax. Answers 1 when it pushed, and 0 for anything else, which the caller
+// evaluates the ordinary way. A text literal's address is 64 bits wide, more
+// than a push can carry, and a float or raw u32 local isn't a leaf
+// (is_leaf_operand).
+push_leaf(cg, e)
+    if !is_leaf_operand(cg, e) || e[0] == 12
+        return 0
+    if e[0] == 11
+        k = int_imm(e, 1)
+        if len(k) == 0
+            return 0
+        asmput("    push " . k)
+        return 1
+    h = env_lookup(cg, e[1])
+    if is_gpr_home(h)
+        asmput("    push " . h)
+    else
+        asmput("    push qword ptr " . h)
+    return 1
 
 // Evaluate a binary node's two operands into `lreg` and `rreg`. The spill is
 // skipped when the right operand is a leaf (the common `a op b` shape).
@@ -4724,7 +5271,7 @@ gen_compare(cg, e)
     done = new_label(cg)
     asmput("    mov r10, rdi")
     asmput("    and r10, rsi")
-    asmput("    test r10, 1")
+    asmput("    test r10b, 1")
     asmput("    jz " . slow)
     // An inline both-floats compare (ucomisd and a branch in place of
     // rt_order's call) was tried here and measured slower: 61 ms against 56 ms
@@ -4736,25 +5283,31 @@ gen_compare(cg, e)
     asmput("    cmp rdi, rsi")
     emit_setcc(op)
     asmput("    movzx rax, al")
-    asmput("    jmp " . done)
-    asmput(slow . ":")
-    if op == "=="
-        asmput("    call rt_eq")
-    else if op == "!="
-        asmput("    call rt_eq")
-        asmput("    xor rax, 1")
-    else
-        asmput("    call rt_order")
-        asmput("    cmp rax, " . order_imm(op))
-        if op == ">"
-            asmput("    sete al")
-        else if op == ">="
-            asmput("    setb al")
-        else
-            emit_setcc(op)
-        asmput("    movzx rax, al")
     asmput(done . ":")
     emit_bool()
+    // The helper's path, out of line: it leaves the same 0 or 1 in rax and
+    // comes back for the tag.
+    emlater(cg, slow . ":")
+    lnr_later(cg)
+    if op == "=="
+        emlater(cg, "    call rt_eq")
+    else if op == "!="
+        emlater(cg, "    call rt_eq")
+        emlater(cg, "    xor rax, 1")
+    else
+        emlater(cg, "    call rt_order")
+        emlater(cg, "    cmp rax, " . order_imm(op))
+        if op == ">"
+            emlater(cg, "    sete al")
+        else if op == ">="
+            emlater(cg, "    setb al")
+        else if op == "<"
+            emlater(cg, "    setl al")
+        else
+            emlater(cg, "    setle al")
+        emlater(cg, "    movzx rax, al")
+    lnr_back(cg)
+    emlater(cg, "    jmp " . done)
 
 // rt_order answers -1, 0 or 1, and 2 for a pair with no order, which only a NaN
 // makes (rt_order_float). `<` and `<=` test against 0, and 2 is neither
@@ -4899,7 +5452,7 @@ gen_truth_jump(cg, e, falsel)
     asmput("    cmp rax, 14")
     asmput("    je " . falsel)
     asmput("    cmp rax, 22")
-    asmput("    jne rt_condfault")
+    fj(cg, "jne", "rt_condfault")
     return 0
 
 gen_logic(cg, e)
@@ -4971,9 +5524,10 @@ local_kind(cg, name)
     fl = cg[23]
     if fl == 0
         return 2
-    if !has(fl, name)
+    e = mget(fl, name)
+    if kind(e) == "number"
         return 2
-    return fl[name][1]
+    return e[1]
 
 is_float_local(cg, name)
     if local_kind(cg, name) == 3
@@ -4999,9 +5553,7 @@ is_u32_local(cg, name)
     tbl = cg[44]
     if tbl == 0
         return 0
-    if !has(tbl, name)
-        return 0
-    return tbl[name]
+    return mget(tbl, name)
 
 // Is the value of `e` provably in [0, 2^32) on every execution? That's the
 // range that makes raw storage sound: such a value equals its own low 32 bits,
@@ -5147,9 +5699,9 @@ fl_bound(stmts, acc)
 // kind, and two different kinds rise to 2. A value only ever climbs, so the
 // iteration below always ends.
 fl_join(fl, name, k)
-    if !has(fl, name)
+    e = mget(fl, name)
+    if kind(e) == "number"
         return 0
-    e = fl[name]
     old = e[1]
     if old == 2
         return 0
@@ -5177,9 +5729,9 @@ fl_join(fl, name, k)
 // 2 and 3 join to 3, not 0, because a read only needs the element width and
 // doesn't care whether the region is writable.
 fl_join_sub(fl, name, k)
-    if !has(fl, name)
+    e = mget(fl, name)
+    if kind(e) == "number"
         return 0
-    e = fl[name]
     old = e[2]
     if old == 0
         return 0
@@ -5201,9 +5753,9 @@ fl_join_sub(fl, name, k)
 // The same join for a local's known length. -1 is "not yet", -2 is "unknown",
 // and anything else is the element count the allocation asked for.
 fl_join_len(fl, name, k)
-    if !has(fl, name)
+    e = mget(fl, name)
+    if kind(e) == "number"
         return 0
-    e = fl[name]
     old = e[3]
     if old == 0 - 2
         return 0
@@ -5246,9 +5798,9 @@ local_len(cg, name)
     fl = cg[23]
     if fl == 0
         return 0 - 2
-    if !has(fl, name)
+    e = mget(fl, name)
+    if kind(e) == "number"
         return 0 - 2
-    e = fl[name]
     if e[3] == 0 - 1
         return 0 - 2
     return e[3]
@@ -5283,9 +5835,9 @@ local_sub(cg, name)
     fl = cg[23]
     if fl == 0
         return 0
-    if !has(fl, name)
+    e = mget(fl, name)
+    if kind(e) == "number"
         return 0
-    e = fl[name]
     if e[2] == 0 - 1
         return 0
     return e[2]
@@ -5614,9 +6166,7 @@ pk_lookup_ent(cg, name)
     tbl = cg[24]
     if tbl == 0
         return 0
-    if !has(tbl, name)
-        return 0
-    return tbl[name]
+    return mget(tbl, name)
 
 // The kind a call to `nm` answers with, from the whole-program table. It's -1
 // while the fixpoint hasn't decided, which propagates as "ask me again" the way
@@ -6603,7 +7153,7 @@ u32_intcheck(cg)
     emlater(cg, bad . ":")
     emlater(cg, "    mov r10, rax")
     emlater(cg, "    and r10, 7")
-    emlater(cg, "    jmp rt_numfault")
+    fj_later(cg, "jmp", "rt_numfault")
 
 // The parts of a left-nested join chain, first to last: `a . b . c` is
 // ((a . b) . c), so the walk goes down the left spine. A parenthesized join
@@ -6711,7 +7261,7 @@ gen_binary(cg, e)
                 asmput("    add rax, " . k)
             else
                 asmput("    sub rax, " . k)
-            asmput("    jo rt_overflow")
+            fj(cg, "jo", "rt_overflow")
             return 0
     // `i * 48271` the same way. The register form loads the tagged constant and
     // decrements it back to 2b, which is the immediate the three-operand imul
@@ -6725,7 +7275,7 @@ gen_binary(cg, e)
             gen_expr(cg, e[2])
             asmput("    sar rax, 1")
             asmput("    imul rax, rax, " . k)
-            asmput("    jo rt_overflow")
+            fj(cg, "jo", "rt_overflow")
             asmput("    inc rax")
             return 0
     // A literal shift count is in range or it isn't, and that doesn't change at
@@ -6736,16 +7286,110 @@ gen_binary(cg, e)
     // negative one has to reach the checked path and fault (SPEC 3.1), because
     // the instruction would mask it to six bits: `1 << (0 - 1)` would answer 0
     // and `1 << (0 - 64)` would answer 1.
+    //
+    // Both run on the tagged word 2a+1, without taking the tag off and
+    // putting it back. Shifted right by k (1 or more) it's a >> (k - 1), whose
+    // low bit is a bit of a that has to go, and the tag belongs exactly there,
+    // so one `or` makes it 2(a >> k) + 1. Shifted left by k it's
+    // 2(a << k) + 2^k, which is 2^k - 1 more than the answer: one `sub`, while
+    // that constant fits an imm32. Neither can overflow differently from the
+    // untagged form, since `<<` wraps (SPEC 3.1) and both are the same value
+    // mod 2^64. A count of 0 changes nothing.
     if lk == 0 && rk == 0 && (e[1] == "<<" || e[1] == ">>")
         if e[3][0] == 11 && e[3][1] >= 0 && e[3][1] <= 63
             gen_expr(cg, e[2])
+            sk = e[3][1]
+            if sk == 0
+                return 0
+            if tagged_forms() == 1 && e[1] == ">>"
+                asmput("    sar rax, " . sk)
+                asmput("    or rax, 1")
+                return 0
+            if tagged_forms() == 1 && sk <= 31
+                asmput("    sal rax, " . sk)
+                asmput("    sub rax, " . ((1 << sk) - 1))
+                return 0
             asmput("    sar rax, 1")
             if e[1] == "<<"
-                asmput("    sal rax, " . e[3][1])
+                asmput("    sal rax, " . sk)
             else
-                asmput("    sar rax, " . e[3][1])
+                asmput("    sar rax, " . sk)
             asmput("    lea rax, [rax*2 + 1]")
             return 0
+    // `x & 255`, `x | 1`, `x ^ k` with both sides proved integers and the
+    // literal small enough for the instruction to carry: one instruction on
+    // the tagged word, with nothing loaded into rcx. `&` and `|` take the
+    // tagged literal (the two tag bits and or to the tag), and `^` takes 2b,
+    // which leaves the left side's tag alone where two tags would cancel.
+    if lk == 0 && rk == 0 && (e[1] == "&" || e[1] == "|" || e[1] == "^")
+        k = ""
+        if tagged_forms() == 1
+            if e[1] == "^"
+                k = int_imm(e[3], 0)
+            else
+                k = int_imm(e[3], 1)
+        if len(k) > 0
+            gen_expr(cg, e[2])
+            if e[1] == "&"
+                asmput("    and rax, " . k)
+            else if e[1] == "|"
+                asmput("    or rax, " . k)
+            else
+                asmput("    xor rax, " . k)
+            return 0
+    arith = is_arith_op(op)
+    // Two operands that are integers or unknown, and not both known: at run
+    // time they're nearly always both integers, so that's asked first, in one
+    // test, and the integer instruction follows it directly. Everything else
+    // the operands could be is settled out of line, after the function's last
+    // `ret` (gen_arith_slow): the number checks, the float arithmetic, and the
+    // faults, in the order they've always been made. `i + 1` on an `i` the
+    // compiler couldn't classify used to walk through all of that, about
+    // twenty instructions and five branches, to reach its one `add`.
+    if (lk == 0 || lk == 2) && (rk == 0 || rk == 2) && (lk != 0 || rk != 0)
+        slow = new_label(cg)
+        opl = new_label(cg)
+        dn = new_label(cg)
+        // A literal on the right of + or - is folded into the instruction, as
+        // it is when both sides are known integers, and only the slow path
+        // loads it into rcx.
+        k = ""
+        if rk == 0 && (op == "+" || op == "-")
+            k = int_imm(e[3], 0)
+        if len(k) > 0
+            gen_expr(cg, e[2])
+            asmput("    test al, 1")
+            asmput("    jz " . slow)
+            if op == "+"
+                asmput("    add rax, " . k)
+            else
+                asmput("    sub rax, " . k)
+            fj(cg, "jo", "rt_overflow")
+            asmput(dn . ":")
+            emlater(cg, slow . ":")
+            emlater(cg, "    movabs rcx, " . (e[3][1] * 2) + 1)
+            gen_arith_slow(cg, e, op, lk, rk, tgtreuse, opl, dn, arith)
+            // The slow path never comes back for the integer instruction: a
+            // left operand that isn't an integer is a float, or it faults.
+            emlater(cg, opl . ":")
+            emlater(cg, "    jmp rt_numfault")
+            return 0
+        gen_two_operands(cg, e, "rax", "rcx")
+        if lk == 0
+            asmput("    test cl, 1")
+        else if rk == 0
+            asmput("    test al, 1")
+        else
+            asmput("    mov r10, rax")
+            asmput("    and r10, rcx")
+            asmput("    test r10b, 1")
+        asmput("    jz " . slow)
+        asmput(opl . ":")
+        emit_int_op(cg, op, rlit_val(e[3]))
+        asmput(dn . ":")
+        emlater(cg, slow . ":")
+        gen_arith_slow(cg, e, op, lk, rk, tgtreuse, opl, dn, arith)
+        return 0
     gen_two_operands(cg, e, "rax", "rcx")
     // Skip the check only for a kind this operation accepts, an integer or a
     // float. Checking only an unknown (2) isn't enough, since a local can carry
@@ -6755,7 +7399,6 @@ gen_binary(cg, e)
         numcheck(cg, "rax")
     if rk != 0 && rk != 3
         numcheck(cg, "rcx")
-    arith = is_arith_op(op)
     // A program that uses floats dispatches + - * / at run time unless both
     // operands are known integers: if either carries the float tag (010), the
     // operation runs as float arithmetic, and otherwise the inline integer path
@@ -6829,15 +7472,117 @@ gen_binary(cg, e)
     // that uses floats, a float operand faults instead of having its bits used.
     if cg[14] == 1 && !arith
         if lk != 0
-            floatreject("rax")
+            floatreject(cg, "rax")
         if rk != 0
-            floatreject("rcx")
+            floatreject(cg, "rcx")
     emit_int_op(cg, op, rlit_val(e[3]))
+
+// numcheck, deferred: the same seven lines, placed with the function's other
+// out-of-line paths.
+numcheck_later(cg, reg)
+    lbl = new_label(cg)
+    emlater(cg, "    test " . reg8(reg) . ", 1")
+    emlater(cg, "    jnz " . lbl)
+    emlater(cg, "    mov r10, " . reg)
+    emlater(cg, "    and r10, 7")
+    emlater(cg, "    cmp r10, 2")
+    emlater(cg, "    jne rt_numfault")
+    emlater(cg, lbl . ":")
+
+// floatreject, deferred.
+floatreject_later(cg, reg)
+    emlater(cg, "    mov r10, " . reg)
+    emlater(cg, "    and r10, 7")
+    emlater(cg, "    cmp r10, 2")
+    emlater(cg, "    je rt_needint")
+
+// The out-of-line half of an arithmetic operator whose operands (rax and rcx)
+// turned out not to be two integers (gen_binary). It makes the checks the
+// inline sequence used to make, in the same order, so every fault is the one
+// it always was: each operand the compiler couldn't classify has to be a
+// number, and then
+//
+//   + - * /, in a program with floats: at least one operand is a float (two
+//     integers never get here), so it's the inline both-floats arithmetic or
+//     the helper that promotes the other operand, and then back to `dn`.
+//   % and the bitwise and shift operators, in a program with floats: a float
+//     faults (rt_needint).
+//
+// What's left can't happen: two numbers that are neither both integers nor
+// either one a float. The code still has to go somewhere, so it goes back to
+// the integer instruction at `opl`.
+gen_arith_slow(cg, e, op, lk, rk, tgtreuse, opl, dn, arith)
+    lnr_later(cg)
+    if lk != 0
+        numcheck_later(cg, "rax")
+    if rk != 0
+        numcheck_later(cg, "rcx")
+    if cg[14] == 1 && arith
+        // Both floats is one OR: a float is tagged 010 and an integer always
+        // has bit 0 set, so the OR of two floats is the only pair that leaves
+        // 010 in the low three bits. With one operand a known integer it
+        // can't be both, and neither the test nor the inline arithmetic is
+        // emitted.
+        ff = 0
+        if lk != 0 && rk != 0
+            ff = new_label(cg)
+            emlater(cg, "    mov r10, rax")
+            emlater(cg, "    or r10, rcx")
+            emlater(cg, "    and r10, 7")
+            emlater(cg, "    cmp r10, 2")
+            emlater(cg, "    je " . ff)
+        // Mixed int/float: the helper promotes whichever operand needs it.
+        emlater(cg, "    mov rdi, rax")
+        emlater(cg, "    mov rsi, rcx")
+        if is_float_temp(e[2]) || tgtreuse == 1
+            emlater(cg, "    call " . float_helper(op) . "_r")
+        else
+            emlater(cg, "    call " . float_helper(op))
+        lnr_back(cg)
+        emlater(cg, "    jmp " . dn)
+        if lk == 0 || rk == 0
+            return 0
+        // Both floats: unbox, operate, then either write into a box this
+        // expression owns (is_float_temp, or cg[21] from is_float_acc) or box
+        // the result.
+        emlater(cg, ff . ":")
+        emlater(cg, "    mov r10, rax")
+        emlater(cg, "    and r10, -8")
+        emlater(cg, "    mov r10, [r10]")
+        emlater(cg, "    movq xmm0, r10")
+        emlater(cg, "    mov r11, rcx")
+        emlater(cg, "    and r11, -8")
+        emlater(cg, "    mov r11, [r11]")
+        emlater(cg, "    movq xmm1, r11")
+        emlater(cg, "    " . sse_op(op) . " xmm0, xmm1")
+        emlater(cg, "    movq r10, xmm0")
+        if is_float_temp(e[2]) || tgtreuse == 1
+            emlater(cg, "    and rax, -8")
+            emlater(cg, "    mov [rax], r10")
+            emlater(cg, "    or rax, 2")
+        else
+            emlater(cg, "    mov rax, r10")
+            emlater(cg, "    call rt_box_float")
+        lnr_back(cg)
+        emlater(cg, "    jmp " . dn)
+        return 0
+    if cg[14] == 1
+        if lk != 0
+            floatreject_later(cg, "rax")
+        if rk != 0
+            floatreject_later(cg, "rcx")
+    lnr_back(cg)
+    emlater(cg, "    jmp " . opl)
 
 is_arith_op(op)
     if op == "+" || op == "-" || op == "*" || op == "/"
         return true
     return false
+
+// The gate for the shift and bitwise forms that work on the tagged word
+// (gen_binary), so that the de-optimizing build can turn them off.
+tagged_forms()
+    return 1
 
 sse_op(op)
     if op == "+"
@@ -6873,28 +7618,33 @@ is_float_temp(e)
         return false
     return is_arith_op(e[1])
 
-floatreject(reg)
+floatreject(cg, reg)
     asmput("    mov r10, " . reg)
     asmput("    and r10, 7")
     asmput("    cmp r10, 2")
-    asmput("    je rt_needint")
+    fj(cg, "je", "rt_needint")
 
 // An index must be a whole number. A float faults with "array index must be a
 // whole number" (rt_idxfrac) instead of a misleading bounds error, and a
 // singleton, region or map isn't a number at all and faults as one
 // (rt_numfault). Shifting its tag bits into an index would make s[false] read
 // s[7].
+//
+// The fault code sits out of line (emlater), so a subscript that is an
+// integer, which is every one that works, falls through one test and one
+// branch that isn't taken. (It used to jump over five instructions of fault
+// code on every access.)
 idxnumcheck(cg, reg)
-    okl = new_label(cg)
-    asmput("    test " . reg . ", 1")
-    asmput("    jnz " . okl)
-    asmput("    mov r10, " . reg)
-    asmput("    and r10, 7")
+    bad = new_label(cg)
+    asmput("    test " . reg8(reg) . ", 1")
+    asmput("    jz " . bad)
+    emlater(cg, bad . ":")
+    emlater(cg, "    mov r10, " . reg)
+    emlater(cg, "    and r10, 7")
     if cg[14] == 1
-        asmput("    cmp r10, 2")
-        asmput("    je rt_idxfrac")
-    asmput("    jmp rt_numfault")
-    asmput(okl . ":")
+        emlater(cg, "    cmp r10, 2")
+        fj_later(cg, "je", "rt_idxfrac")
+    fj_later(cg, "jmp", "rt_numfault")
 
 // A count argument for array(n), text(n) or bytes(n): rax has to be a whole
 // number, or pointer or singleton bits would be shifted into a length
@@ -6903,7 +7653,7 @@ idxnumcheck(cg, reg)
 // reads the tag in r10 to say what arrived.
 emit_numcheck(cg)
     okl = new_label(cg)
-    asmput("    test rax, 1")
+    asmput("    test al, 1")
     asmput("    jnz " . okl)
     asmput("    mov r10, rax")
     asmput("    and r10, 7")
@@ -6924,15 +7674,29 @@ emit_numcheck(cg)
 // number. a64_bytecheck is the arm64 twin.
 bytecheck(cg, reg)
     okl = new_label(cg)
-    asmput("    test " . reg . ", 1")
+    asmput("    test " . reg8(reg) . ", 1")
     asmput("    jnz " . okl)
     asmput("    mov r10, " . reg)
     asmput("    and r10, 7")
     if cg[14] == 1
         asmput("    cmp r10, 2")
-        asmput("    je rt_needint")
-    asmput("    jmp rt_numfault")
+        fj(cg, "je", "rt_needint")
+    fj(cg, "jmp", "rt_numfault")
     asmput(okl . ":")
+
+// bytecheck, deferred: the same lines, for a store whose byte-backed arm is
+// already out of line.
+bytecheck_later(cg, reg)
+    okl = new_label(cg)
+    emlater(cg, "    test " . reg8(reg) . ", 1")
+    emlater(cg, "    jnz " . okl)
+    emlater(cg, "    mov r10, " . reg)
+    emlater(cg, "    and r10, 7")
+    if cg[14] == 1
+        emlater(cg, "    cmp r10, 2")
+        fj_later(cg, "je", "rt_needint")
+    fj_later(cg, "jmp", "rt_numfault")
+    emlater(cg, okl . ":")
 
 // The inline integer path for one binary operator, on tagged operands in
 // rax (left) and rcx (right), result tagged in rax.
@@ -6945,10 +7709,10 @@ emit_int_op(cg, op, rv)
         // only.
         asmput("    dec rax")
         asmput("    add rax, rcx")
-        asmput("    jo rt_overflow")
+        fj(cg, "jo", "rt_overflow")
     else if op == "-"
         asmput("    sub rax, rcx")
-        asmput("    jo rt_overflow")
+        fj(cg, "jo", "rt_overflow")
         asmput("    inc rax")
     else if op == "*"
         // One operand fully untagged (a) and the other reduced to 2b, so imul
@@ -6957,7 +7721,7 @@ emit_int_op(cg, op, rv)
         asmput("    sar rax, 1")
         asmput("    dec rcx")
         asmput("    imul rax, rcx")
-        asmput("    jo rt_overflow")
+        fj(cg, "jo", "rt_overflow")
         asmput("    inc rax")
     else if op == "/"
         // Exact division (SPEC 3.3). The integer divide happens either way, and
@@ -7002,17 +7766,22 @@ emit_int_op(cg, op, rv)
     else if op == "<<"
         asmput("    sar rcx, 1")
         asmput("    cmp rcx, 63")
-        asmput("    ja rt_shift")
+        fj(cg, "ja", "rt_shift")
         asmput("    sar rax, 1")
         asmput("    sal rax, cl")
         asmput("    lea rax, [rax*2 + 1]")
     else if op == ">>"
         asmput("    sar rcx, 1")
         asmput("    cmp rcx, 63")
-        asmput("    ja rt_shift")
+        fj(cg, "ja", "rt_shift")
         asmput("    sar rax, 1")
         asmput("    sar rax, cl")
         asmput("    lea rax, [rax*2 + 1]")
+
+// Is the region of a subscript a leaf, so that a computed subscript can be
+// evaluated ahead of it (gen_index_load, gen_index_store)?
+idx_leaf_base(cg, e)
+    return is_leaf_operand(cg, e)
 
 // The load for a subscript the compiler resolved: the region is in rax, the
 // element is at a constant displacement, and the only thing left to decide is
@@ -7020,7 +7789,7 @@ emit_int_op(cg, op, rv)
 // where const_idx found a known length, which only a region has.
 gen_index_load_const(cg, e, k)
     if cg_kind(cg, e[1]) != 1
-        regcheck("rax")
+        regcheck(cg, "rax")
     isub = cg_sub(cg, e[1])
     if isub == 1 || isub == 4
         asmput("    movzx rax, byte ptr [rax + " . (k + 8) . "]")
@@ -7031,7 +7800,7 @@ gen_index_load_const(cg, e, k)
         return 0
     bl2 = new_label(cg)
     dl2 = new_label(cg)
-    asmput("    test qword ptr [rax - 16], 1")
+    asmput("    test byte ptr [rax - 16], 1")
     asmput("    jnz " . bl2)
     asmput("    mov rax, [rax + " . (k * 8 + 8) . "]")
     emlater(cg, bl2 . ":")
@@ -7042,19 +7811,31 @@ gen_index_load_const(cg, e, k)
     return 0
 
 gen_index_load(cg, e)
-    gen_expr(cg, e[1])
     // A literal subscript into a region whose length is known folds into the
     // displacement, so it's neither loaded into a register nor checked.
     lfold = const_idx(cg, e[1], e[2])
     if lfold >= 0
+        gen_expr(cg, e[1])
         return gen_index_load_const(cg, e, lfold)
     // A leaf subscript (a name or a literal, which is nearly every subscript
     // there is) loads straight into rcx. Spilling the region through the stack
     // to make room would cost `push`, `movabs`, `mov`, `pop` where one `movabs`
     // does, on the most-run operation there is.
+    //
+    // A computed subscript under a leaf region (`sb[(x >> 8) & 255]`,
+    // `d[i * 2]`) doesn't need the spill either: the subscript is evaluated
+    // first and the region loaded after it, which is safe for the reason
+    // gen_two_operands gives. Only a region that is itself computed is parked
+    // on the stack across the subscript.
     if is_leaf_operand(cg, e[2])
+        gen_expr(cg, e[1])
         gen_leaf_into(cg, e[2], "rcx")
+    else if idx_leaf_base(cg, e[1])
+        gen_expr(cg, e[2])
+        asmput("    mov rcx, rax")
+        gen_leaf_into(cg, e[1], "rax")
     else
+        gen_expr(cg, e[1])
         asmput("    push rax")
         gen_expr(cg, e[2])
         asmput("    mov rcx, rax")
@@ -7077,14 +7858,15 @@ gen_index_load(cg, e)
         notmap = new_label(cg)
         mdone = new_label(cg)
         // Region first, map out of line, since nearly every case is a region.
-        // One test answers the first question (zero means a region) and leaves
-        // r10 the whole word, as regcheck does. Out of line, the map tag 100 is
-        // the only nonzero tag with both low bits clear, so a second test asks
-        // the other.
-        asmput("    mov r10, rax")
-        asmput("    test r10b, 7")
+        // One test of the low byte answers the first question (zero means a
+        // region). Out of line, r10 takes the whole word, as regcheck leaves
+        // it for rt_regfault, and the map tag 100 is the only nonzero tag with
+        // both low bits clear, so a second test asks the other.
+        asmput("    test al, 7")
         asmput("    jnz " . notmap)
         emlater(cg, notmap . ":")
+        lnr_later(cg)
+        emlater(cg, "    mov r10, rax")
         emlater(cg, "    test r10b, 3")
         emlater(cg, "    jnz rt_regfault")
         emlater(cg, "    mov rdi, rax")
@@ -7098,10 +7880,11 @@ gen_index_load(cg, e)
             emlater(cg, "    pop rax")
         else
             emlater(cg, "    call rt_map_get")
+        lnr_back(cg)
         emlater(cg, "    jmp " . mdone)
     else
         if cg_kind(cg, e[1]) != 1
-            regcheck("rax")
+            regcheck(cg, "rax")
     if cg_kind(cg, e[2]) != 0
         idxnumcheck(cg, "rcx")
     asmput("    sar rcx, 1")
@@ -7113,7 +7896,7 @@ gen_index_load(cg, e)
     // never lands in a register.
     if !index_elidable(cg, e[1], e[2])
         asmput("    cmp rcx, [rax]")
-        asmput("    jae rt_boundsidx")
+        fj(cg, "jae", "rt_boundsidx")
     // Subkind: a byte-backed region (flags bit 0 at [rax-16], what fs.read
     // returns) packs one byte per element at [rax+8+i], which is read
     // zero-extended and tagged as an integer (2b+1). Word-backed stays the
@@ -7131,7 +7914,7 @@ gen_index_load(cg, e)
     else
         bl = new_label(cg)
         dl = new_label(cg)
-        asmput("    test qword ptr [rax - 16], 1")
+        asmput("    test byte ptr [rax - 16], 1")
         asmput("    jnz " . bl)
         asmput("    mov rax, [rax + rcx*8 + 8]")
         emlater(cg, bl . ":")
@@ -7190,11 +7973,11 @@ cg_net(cg, args, mcode, hasbody)
     url = lget(args, 0)
     gen_expr(cg, url)
     if cg_kind(cg, url) != 1
-        regcheck("rax")
+        regcheck(cg, "rax")
     asmput("    push rax")
     if hasbody == 1 && cg_kind(cg, lget(args, 1)) != 1
         asmput("    mov rax, [rsp + 8]")
-        regcheck("rax")
+        regcheck(cg, "rax")
     if hasflag && !is_static_bool(lget(args, insidx))
         asmput("    mov rax, [rsp + 16]")
         flagok = new_label(cg)
@@ -7203,8 +7986,12 @@ cg_net(cg, args, mcode, hasbody)
     // arg0: the method code, tagged (2v+1).
     asmput("    mov rax, " . (2 * mcode + 1))
     asmput("    push rax")
+    // The library reports its faults at this statement's line (lib_enter).
+    if cg[71] == 1
+        lib_enter(cg)
     asmput("    call " . net_fetch_fn(cg))
-    emit_line_restore(cg)
+    if cg[71] == 1
+        lib_leave(cg)
     asmput("    add rsp, 32")
 
 // Is `e` an expression whose region result this expression alone owns?
@@ -7315,15 +8102,23 @@ gen_call(cg, e)
                 else
                     gen_float_expr(cg, a)
                     asmput("    movq rax, xmm0")
-            else
+                asmput("    push rax")
+            else if push_leaf(cg, lget(args, i)) == 0
                 gen_expr(cg, lget(args, i))
-            asmput("    push rax")
+                asmput("    push rax")
             i = i - 1
+        // A call from the program into the bundled library takes the caller's
+        // line with it (lib_enter). Names are global, so a program that calls
+        // a net verb can call sha256 too.
+        tolib = cg[71] == 1 && lib_fn(cg, name) == 1
+        if tolib
+            lib_enter(cg)
         if cg[5] == 1
             asmput("    call fn_" . name . ".body")
         else
             asmput("    call fn_" . name)
-        emit_line_restore(cg)
+        if tolib
+            lib_leave(cg)
         if argc > 0
             asmput("    add rsp, " . 8 * argc)
         return 0
@@ -7372,7 +8167,7 @@ gen_call(cg, e)
             emlater(cg, "    jmp " . ldone)
         else
             if cg_kind(cg, a0) != 1
-                regcheck("rax")
+                regcheck(cg, "rax")
         if is_owned_temp(cg, a0) == 1
             asmput("    mov rdi, rax")
             asmput("    mov rax, [rax]")
@@ -7825,7 +8620,7 @@ gen_map_lit(cg, e)
 gen_expr(cg, e)
     k = e[0]
     if k == 11
-        asmput("    movabs rax, " . (e[1] * 2) + 1)
+        lit_mov("rax", (e[1] * 2) + 1)
     // A singleton is an immediate, not a pointer: the payload sits above the
     // tag, so null, false, true and none are the words 6, 14, 22 and 30.
     // There's nothing to allocate or dereference, and a word compare decides
@@ -7846,12 +8641,19 @@ gen_expr(cg, e)
             float_home_to_rax(cg, e[1])
             asmput("    call rt_box_float")
         else
-            asmput("    mov rax, " . env_lookup(cg, e[1]))
             // A raw u32 local is the same: tag it here, so every ordinary
             // reader sees the tagged word and nothing else has to know it's
-            // raw. The value is below 2^32, so 2v+1 can't overflow.
+            // raw. The value is below 2^32, so 2v+1 can't overflow. From a
+            // register the copy and the tag are one lea.
+            h = env_lookup(cg, e[1])
             if is_u32_local(cg, e[1]) == 1
-                asmput("    lea rax, [rax*2 + 1]")
+                if is_gpr_home(h)
+                    asmput("    lea rax, [" . h . "*2 + 1]")
+                else
+                    asmput("    mov rax, " . h)
+                    asmput("    lea rax, [rax*2 + 1]")
+            else
+                asmput("    mov rax, " . h)
     else if k == 15
         gen_unary(cg, e)
     else if k == 14
@@ -7970,45 +8772,83 @@ gen_index_store(cg, target, valexpr)
     if !vleaf
         gen_expr(cg, valexpr)
         asmput("    push rax")
-    gen_expr(cg, target[1])
     // A literal subscript into a region of known length needs no register at
     // all: the displacement is a constant, so the index is never loaded and
     // never checked.
     kfold = const_idx(cg, target[1], target[2])
-    if kfold < 0
-        // Same as the load: a leaf subscript needs no spill of the region.
+    if kfold >= 0
+        gen_expr(cg, target[1])
+    else
+        // Same as the load: a leaf subscript needs no spill of the region, and
+        // neither does a computed subscript under a leaf region.
         if is_leaf_operand(cg, target[2])
+            gen_expr(cg, target[1])
             gen_leaf_into(cg, target[2], "rcx")
+        else if idx_leaf_base(cg, target[1])
+            gen_expr(cg, target[2])
+            asmput("    mov rcx, rax")
+            gen_leaf_into(cg, target[1], "rax")
         else
+            gen_expr(cg, target[1])
             asmput("    push rax")
             gen_expr(cg, target[2])
             asmput("    mov rcx, rax")
             asmput("    pop rax")
-    if vleaf
-        gen_leaf_into(cg, valexpr, "rdx")
-    else
-        asmput("    pop rdx")
+    // An integer literal is stored as an immediate, a byte or the tagged word,
+    // so the hot path never loads it: `flags[j] = 1` is one `mov byte ptr`.
+    // Only the out-of-line arms that still want it in rdx (a map's
+    // rt_map_set, the byte-backed arm of a target nothing is known about)
+    // load it there themselves. vimm is the tagged word, or "".
+    vimm = ""
+    if vleaf && valexpr[0] == 11
+        vimm = int_imm(valexpr, 1)
+    if len(vimm) == 0
+        if vleaf
+            gen_leaf_into(cg, valexpr, "rdx")
+        else
+            asmput("    pop rdx")
+    vbyte = 0
+    if len(vimm) > 0
+        vbyte = valexpr[1] & 255
     stk = cg_kind(cg, target[1])
     sdone = 0
     if stk == 4
+        if len(vimm) > 0
+            asmput("    mov edx, " . vimm)
         asmput("    mov rdi, rax")
         asmput("    mov rsi, rcx")
         asmput("    call rt_map_set")
         return 0
     if cg[20] == 1 && stk != 1
-        snotmap = new_label(cg)
+        // A region is the usual target, so that's what the one inline test
+        // asks. Whatever else it is goes out of line: a map takes rt_map_set
+        // and comes back at `sdone`, and anything else is the fault regcheck
+        // makes, with the whole word in r10 for rt_regfault to name. (The map
+        // test used to come first, four instructions and a taken branch ahead
+        // of every store to a region.)
+        snotreg = new_label(cg)
+        sfault = new_label(cg)
         sdone = new_label(cg)
-        asmput("    mov r11, rax")
-        asmput("    and r11, 7")
-        asmput("    cmp r11, 4")
-        asmput("    jne " . snotmap)
-        asmput("    mov rdi, rax")
-        asmput("    mov rsi, rcx")
-        asmput("    call rt_map_set")
-        asmput("    jmp " . sdone)
-        asmput(snotmap . ":")
-    if cg_kind(cg, target[1]) != 1
-        regcheck("rax")
+        asmput("    test al, 7")
+        asmput("    jnz " . snotreg)
+        emlater(cg, snotreg . ":")
+        lnr_later(cg)
+        if len(vimm) > 0
+            emlater(cg, "    mov edx, " . vimm)
+        emlater(cg, "    mov r11, rax")
+        emlater(cg, "    and r11, 7")
+        emlater(cg, "    cmp r11, 4")
+        emlater(cg, "    jne " . sfault)
+        emlater(cg, "    mov rdi, rax")
+        emlater(cg, "    mov rsi, rcx")
+        emlater(cg, "    call rt_map_set")
+        lnr_back(cg)
+        emlater(cg, "    jmp " . sdone)
+        emlater(cg, sfault . ":")
+        emlater(cg, "    mov r10, rax")
+        emlater(cg, "    jmp rt_regfault")
+    else if cg_kind(cg, target[1]) != 1
+        regcheck(cg, "rax")
     if kfold < 0 && cg_kind(cg, target[2]) != 0
         idxnumcheck(cg, "rcx")
     // A target the subkind pass proved is freshly allocated can't be in the
@@ -8016,7 +8856,7 @@ gen_index_store(cg, target, valexpr)
     tsub = cg_sub(cg, target[1])
     if tsub != 1 && tsub != 2
         asmput("    cmp rax, [rip+litpool_top]")
-        asmput("    jb rt_wrlit")
+        fj(cg, "jb", "rt_wrlit")
     // A region that has been used as a map key is read-only from then on
     // (SPEC 3.7), because the map keeps it and indexed it by its contents. The
     // mark is a flags bit, so the guard is a test and a branch, and it's
@@ -8024,10 +8864,14 @@ gen_index_store(cg, target, valexpr)
     // else can set the bit. The subkind pass can't drop this one the way it
     // drops the literal check above: `k = "" . "abc"` is freshly allocated and
     // can become a key on the next line.
-    if cg[20] == 1
-        asmput("    test qword ptr [rax - 16], 4")
-        asmput("    jnz rt_wrkey")
-    if kfold < 0
+    // When the target's subkind isn't known either, the key test and the
+    // byte-backed test below are one test of both bits, and the store's last
+    // branch does the work of both (dyn).
+    dyn = kfold < 0 && tsub != 1 && tsub != 2 && tsub != 3 && tsub != 4
+    if cg[20] == 1 && !dyn
+        asmput("    test byte ptr [rax - 16], 4")
+        fj(cg, "jnz", "rt_wrkey")
+    if kfold < 0 && !dyn
         asmput("    sar rcx, 1")
     // One unsigned compare covers both ends of the bound. A negative index read
     // as unsigned is larger than any possible length (no region can be long
@@ -8035,9 +8879,9 @@ gen_index_store(cg, target, valexpr)
     // That's two instructions fewer than the signed pair, on the operation the
     // language runs most. The length is the compare's memory operand, so it
     // never lands in a register.
-    if kfold < 0 && !index_elidable(cg, target[1], target[2])
+    if kfold < 0 && !dyn && !index_elidable(cg, target[1], target[2])
         asmput("    cmp rcx, [rax]")
-        asmput("    jae rt_boundsidx")
+        fj(cg, "jae", "rt_boundsidx")
     // Subkind: a byte-backed target (flags bit 0) holds one packed byte per
     // element, so the value's low byte goes to [rax+8+i], and a word-backed
     // one stores the whole tagged word. A whole number above 255 keeps its low
@@ -8046,44 +8890,89 @@ gen_index_store(cg, target, valexpr)
     // value the compiler knows is an integer skips the byte check.
     bchk = cg_kind(cg, valexpr) != 0
     if tsub == 1 || tsub == 4
-        if bchk
-            bytecheck(cg, "rdx")
-        asmput("    sar rdx, 1")
-        if kfold >= 0
-            asmput("    mov [rax + " . (kfold + 8) . "], dl")
+        if len(vimm) > 0
+            if kfold >= 0
+                asmput("    mov byte ptr [rax + " . (kfold + 8) . "], " . vbyte)
+            else
+                asmput("    mov byte ptr [rax + rcx + 8], " . vbyte)
         else
-            asmput("    mov [rax + rcx + 8], dl")
+            if bchk
+                bytecheck(cg, "rdx")
+            asmput("    sar rdx, 1")
+            if kfold >= 0
+                asmput("    mov [rax + " . (kfold + 8) . "], dl")
+            else
+                asmput("    mov [rax + rcx + 8], dl")
     else if tsub == 2 || tsub == 3
-        if kfold >= 0
+        if len(vimm) > 0
+            if kfold >= 0
+                asmput("    mov qword ptr [rax + " . (kfold * 8 + 8) . "], " . vimm)
+            else
+                asmput("    mov qword ptr [rax + rcx*8 + 8], " . vimm)
+        else if kfold >= 0
             asmput("    mov [rax + " . (kfold * 8 + 8) . "], rdx")
         else
             asmput("    mov [rax + rcx*8 + 8], rdx")
     else if kfold >= 0
         bs2 = new_label(cg)
         ds2 = new_label(cg)
-        asmput("    test qword ptr [rax - 16], 1")
+        asmput("    test byte ptr [rax - 16], 1")
         asmput("    jnz " . bs2)
-        asmput("    mov [rax + " . (kfold * 8 + 8) . "], rdx")
+        if len(vimm) > 0
+            asmput("    mov qword ptr [rax + " . (kfold * 8 + 8) . "], " . vimm)
+        else
+            asmput("    mov [rax + " . (kfold * 8 + 8) . "], rdx")
         asmput("    jmp " . ds2)
         asmput(bs2 . ":")
-        if bchk
-            bytecheck(cg, "rdx")
-        asmput("    sar rdx, 1")
-        asmput("    mov [rax + " . (kfold + 8) . "], dl")
+        if len(vimm) > 0
+            asmput("    mov byte ptr [rax + " . (kfold + 8) . "], " . vbyte)
+        else
+            if bchk
+                bytecheck(cg, "rdx")
+            asmput("    sar rdx, 1")
+            asmput("    mov [rax + " . (kfold + 8) . "], dl")
         asmput(ds2 . ":")
     else
+        // Nothing is known about the target, so its flags decide at run time.
+        // A word-backed region that isn't a map key is the usual one: both
+        // bits clear, tested together, and then the bound and the store with
+        // no branch taken. The other two cases share the out-of-line arm, in
+        // the order the checks have always been made: the key bit faults
+        // first, then the bound, then the value, which has to be a whole
+        // number to go into a byte.
         bs = new_label(cg)
         ds = new_label(cg)
-        asmput("    test qword ptr [rax - 16], 1")
+        elide = index_elidable(cg, target[1], target[2])
+        if cg[20] == 1
+            asmput("    test byte ptr [rax - 16], 5")
+        else
+            asmput("    test byte ptr [rax - 16], 1")
         asmput("    jnz " . bs)
-        asmput("    mov [rax + rcx*8 + 8], rdx")
-        asmput("    jmp " . ds)
-        asmput(bs . ":")
-        if bchk
-            bytecheck(cg, "rdx")
-        asmput("    sar rdx, 1")
-        asmput("    mov [rax + rcx + 8], dl")
+        asmput("    sar rcx, 1")
+        if !elide
+            asmput("    cmp rcx, [rax]")
+            fj(cg, "jae", "rt_boundsidx")
+        if len(vimm) > 0
+            asmput("    mov qword ptr [rax + rcx*8 + 8], " . vimm)
+        else
+            asmput("    mov [rax + rcx*8 + 8], rdx")
         asmput(ds . ":")
+        emlater(cg, bs . ":")
+        if cg[20] == 1
+            emlater(cg, "    test byte ptr [rax - 16], 4")
+            fj_later(cg, "jnz", "rt_wrkey")
+        emlater(cg, "    sar rcx, 1")
+        if !elide
+            emlater(cg, "    cmp rcx, [rax]")
+            fj_later(cg, "jae", "rt_boundsidx")
+        if len(vimm) > 0
+            emlater(cg, "    mov byte ptr [rax + rcx + 8], " . vbyte)
+        else
+            if bchk
+                bytecheck_later(cg, "rdx")
+            emlater(cg, "    sar rdx, 1")
+            emlater(cg, "    mov [rax + rcx + 8], dl")
+        emlater(cg, "    jmp " . ds)
     if sdone != 0
         asmput(sdone . ":")
 
@@ -8242,6 +9131,85 @@ gen_cond_jump(cg, cond, target)
                 asmput("    cmp " . env_lookup(cg, cond[2][1]) . ", rax")
                 asmput("    " . jcc_false(op) . " " . target)
                 return 0
+        // An integer literal on the right of a left operand the compiler
+        // couldn't classify: `c == 32`, `n > 0`, most of the tests a scanner or
+        // a parser makes. The left is tested where it already is (its
+        // register, when it has one) and compared with the literal as an
+        // immediate, and only the out-of-line path, for a left operand that
+        // isn't an integer, stages the two in rdi and rsi for the helper. That
+        // was two moves, one of them a 10-byte movabs, ahead of every such
+        // test.
+        if cond[3][0] == 11 && !(clk == 0 && crk == 0)
+            k = int_imm(cond[3], 1)
+            if len(k) > 0
+                fastl = new_label(cg)
+                donel = new_label(cg)
+                lr = cmp_left(cg, cond[2])
+                asmput("    test " . reg8(lr) . ", 1")
+                asmput("    jz " . fastl)
+                asmput("    cmp " . lr . ", " . k)
+                asmput("    " . jcc_false(op) . " " . target)
+                asmput(donel . ":")
+                emlater(cg, fastl . ":")
+                lnr_later(cg)
+                if lr != "rdi"
+                    emlater(cg, "    mov rdi, " . lr)
+                emlater(cg, "    movabs rsi, " . k)
+                if op == "==" || op == "!="
+                    emlater(cg, "    call rt_eq")
+                    emlater(cg, "    cmp rax, 1")
+                    lnr_back(cg)
+                    emlater(cg, "    " . jcc_false(op) . " " . target)
+                else
+                    emlater(cg, "    call rt_order")
+                    emlater(cg, "    cmp rax, " . order_imm(op))
+                    lnr_back(cg)
+                    emlater(cg, "    " . order_jfalse(op) . " " . target)
+                emlater(cg, "    jmp " . donel)
+                return 0
+        // A plain local on the right, with at least one side the compiler
+        // couldn't classify: `i < n` where n is a parameter, the test of most
+        // loops that aren't counting to a constant. The local is read from
+        // its home, by the kind test and by the compare, and the left side
+        // from its register when it has one. Only the out-of-line path, for
+        // operands that aren't both integers, stages them in rdi and rsi.
+        if cond[3][0] == 13 && !is_float_local(cg, cond[3][1]) && is_u32_local(cg, cond[3][1]) == 0 && !(clk == 0 && crk == 0)
+            fastl = new_label(cg)
+            donel = new_label(cg)
+            lr = cmp_left(cg, cond[2])
+            rh = env_lookup(cg, cond[3][1])
+            if crk == 0
+                asmput("    test " . reg8(lr) . ", 1")
+            else if clk == 0
+                if is_gpr_home(rh)
+                    asmput("    test " . reg8(rh) . ", 1")
+                else
+                    asmput("    test byte ptr " . rh . ", 1")
+            else
+                asmput("    mov r10, " . lr)
+                asmput("    and r10, " . rh)
+                asmput("    test r10b, 1")
+            asmput("    jz " . fastl)
+            asmput("    cmp " . lr . ", " . rh)
+            asmput("    " . jcc_false(op) . " " . target)
+            asmput(donel . ":")
+            emlater(cg, fastl . ":")
+            lnr_later(cg)
+            if lr != "rdi"
+                emlater(cg, "    mov rdi, " . lr)
+            emlater(cg, "    mov rsi, " . rh)
+            if op == "==" || op == "!="
+                emlater(cg, "    call rt_eq")
+                emlater(cg, "    cmp rax, 1")
+                lnr_back(cg)
+                emlater(cg, "    " . jcc_false(op) . " " . target)
+            else
+                emlater(cg, "    call rt_order")
+                emlater(cg, "    cmp rax, " . order_imm(op))
+                lnr_back(cg)
+                emlater(cg, "    " . order_jfalse(op) . " " . target)
+            emlater(cg, "    jmp " . donel)
+            return 0
         gen_two_operands(cg, cond, "rdi", "rsi")
         // As in gen_compare, known-integer operands need neither the guard nor
         // the deferred helper path, so a counted loop's test is a cmp and a
@@ -8256,11 +9224,11 @@ gen_cond_jump(cg, cond, target)
         // the right always has that bit set, so only the left is in question,
         // and one `test` does instead of a mov and an and.
         if cond[3][0] == 11
-            asmput("    test rdi, 1")
+            asmput("    test dil, 1")
         else
             asmput("    mov r10, rdi")
             asmput("    and r10, rsi")
-            asmput("    test r10, 1")
+            asmput("    test r10b, 1")
         asmput("    jz " . fastl)
         asmput("    cmp rdi, rsi")
         asmput("    " . jcc_false(op) . " " . target)
@@ -8270,13 +9238,16 @@ gen_cond_jump(cg, cond, target)
         // falls straight through, and none of the helper call's instructions
         // sit in the loop's decode stream.
         emlater(cg, fastl . ":")
+        lnr_later(cg)
         if op == "==" || op == "!="
             emlater(cg, "    call rt_eq")
             emlater(cg, "    cmp rax, 1")
+            lnr_back(cg)
             emlater(cg, "    " . jcc_false(op) . " " . target)
         else
             emlater(cg, "    call rt_order")
             emlater(cg, "    cmp rax, " . order_imm(op))
+            lnr_back(cg)
             emlater(cg, "    " . order_jfalse(op) . " " . target)
         emlater(cg, "    jmp " . donel)
         return 0
@@ -8342,6 +9313,7 @@ gen_if(cg, s)
     elsel = new_label(cg)
     endl = new_label(cg)
     gen_cond_jump(cg, s[1], elsel)
+    cg[66] = 0
     thn = s[2]
     i = 0
     loop i < lcount(thn)
@@ -8372,7 +9344,7 @@ gen_if(cg, s)
 gen_foreach(cg, s)
     gen_expr(cg, s[2])
     if cg_kind(cg, s[2]) != 1
-        regcheck("rax")
+        regcheck(cg, "rax")
     pslot = env_lookup(cg, fe_hidden_p(s))
     islot = env_lookup(cg, fe_hidden_i(s))
     vslot = env_lookup(cg, s[1])
@@ -8389,7 +9361,7 @@ gen_foreach(cg, s)
     asmput("    jge " . endl)
     febl = new_label(cg)
     fedl = new_label(cg)
-    asmput("    test qword ptr [rax - 16], 1")
+    asmput("    test byte ptr [rax - 16], 1")
     asmput("    jnz " . febl)
     asmput("    mov rax, [rax + rcx*8 + 8]")
     asmput("    jmp " . fedl)
@@ -8399,10 +9371,12 @@ gen_foreach(cg, s)
     asmput(fedl . ":")
     asmput("    mov " . vslot . ", rax")
     feb = s[3]
+    cg[69] = cg[69] + 1
     fi = 0
     loop fi < lcount(feb)
         gen_stmt(cg, lget(feb, fi))
         fi = fi + 1
+    cg[69] = cg[69] - 1
     asmput("    mov rcx, " . islot)
     asmput("    inc rcx")
     asmput("    mov " . islot . ", rcx")
@@ -8660,8 +9634,16 @@ gen_loop(cg, s, st)
     if len(hn) > 0 && loop_hoist_safe(cg, s) == 0
         hn = ""
     pl = loop_pass_line(cg, s, hn)
+    // The loop's line, for its test: in r9 when the test calls nothing
+    // (cg[66], from gen_stmt), and in the line slot otherwise. Once before the
+    // first pass, or at the top of every pass when the test can fault on a
+    // later one.
+    lreg = cg[66]
     if st == 1 && (pl == 0 || len(hn) > 0)
-        asmput("    mov qword ptr [rip+cur_line], " . node_ln(s))
+        if lreg != 0
+            asmput("    mov r9d, " . lreg)
+        else
+            asmput("    mov dword ptr " . line_slot() . ", " . node_ln(s))
     cond = s[1]
     if len(hn) > 0
         gen_expr(cg, s[1][3])
@@ -8688,9 +9670,21 @@ gen_loop(cg, s, st)
     asmput("    .align 16")
     asmput(topl . ":")
     if pl > 0
-        asmput("    mov qword ptr [rip+cur_line], " . pl)
+        if lreg != 0
+            asmput("    mov r9d, " . pl)
+        else
+            asmput("    mov dword ptr " . line_slot() . ", " . pl)
+    // A test that can't fault after its first pass loaded r9 once, above, and
+    // the body is free to leave anything in it. So on a later pass an
+    // out-of-line path of the test can't write the line out of r9, and writes
+    // it as a constant instead (cg[70], lnr_later).
+    if lreg != 0 && pl == 0
+        cg[70] = 1
     if s[1] != 0
         gen_cond_jump(cg, cond, endl)
+    cg[70] = 0
+    cg[66] = 0
+    cg[69] = cg[69] + 1
     bdy = s[2]
     // The test has just checked `i < len(a)`, and `i >= 0` holds all through
     // the function when `i` is counting, so `a[i]` in the body needs no bounds
@@ -8721,6 +9715,7 @@ gen_loop(cg, s, st)
         gen_stmt(cg, lget(bdy, i))
         i = i + 1
     cg[52] = prevel
+    cg[69] = cg[69] - 1
     asmput("    jmp " . topl)
     asmput(endl . ":")
     cg[7] = prevbreak
@@ -9371,9 +10366,9 @@ inl_body(cg, e)
     if tbl == 0
         return 0
     name = e[1]
-    if !has(tbl, name)
+    ent = mget(tbl, name)
+    if kind(ent) == "number"
         return 0
-    ent = tbl[name]
     ps = ent[0]
     uses = ent[2]
     args = e[2]
@@ -9704,16 +10699,17 @@ gen_append_inplace(cg, tgt, rhs)
 // Two questions about one statement, answered in one walk: can anything in it
 // fault at all, and can anything fault after a call has returned?
 //
-// The first decides whether the statement stores its line in `cur_line`
-// (SPEC 10.2). A statement that can't fault can't produce a located message,
-// so the store would be wasted. The second decides whether the line has to be
-// stored again after a call. Every function stores its own lines, so after a
-// return `cur_line` holds the callee's last line, and a fault later in the
-// same statement would report a line inside a function that had already
-// returned: `return a + big() + a`, overflowing on the second `+`, blamed the
-// `return` inside `big`. Putting the line back after every call costs 3.3% of
-// a compiler build, so it's only done where something after the call can
-// fault.
+// The first decides whether the statement stores its line (SPEC 10.2). A
+// statement that can't fault can't produce a located message, so the store
+// would be wasted. The second matters on arm64, where the line lives in one
+// global, `cur_line`. Every function stores its own lines there, so after a
+// return it holds the callee's last line, and a fault later in the same
+// statement would report a line inside a function that had already returned:
+// `return a + big() + a`, overflowing on the second `+`, blamed the `return`
+// inside `big`. Putting the line back after every call costs 3.3% of a
+// compiler build, so it's only done where something after the call can fault.
+// On x86-64 a function's line is in its own frame, where no callee can reach
+// it, and nothing is put back (line_slot).
 //
 // Only a leaf can't fault: an integer literal, a text literal (an address in
 // the literal pool, not an allocation) and a plain local read. A float local
@@ -9742,9 +10738,10 @@ fault_leaf(cg, e, acc)
 // operations evaluated in xmm registers enclose this one (fault_leaf).
 // acc[4], acc[5] and acc[6] are for a loop's test on its later passes
 // (loop_pass_line), and acc[6] is 0 for every other statement.
-// acc[4]: a call to one of the program's functions has been evaluated.
-// acc[5]: something other than such a call can fault before one, on a pass
-// after the first. acc[6]: the body of that loop.
+// acc[4]: a call to one of the program's functions has been evaluated, and
+// the line is put back after it (arm64 only). acc[5]: something other than
+// such a call can fault on a pass after the first, with no line put back
+// ahead of it. acc[6]: the body of that loop.
 fault_scan(cg, e, acc)
     if e == 0
         return 0
@@ -9814,7 +10811,11 @@ fault_scan(cg, e, acc)
     if k == 17
         acc[0] = 1
         if fn_is_known(cg, e[1]) == 1
-            acc[4] = 1
+            // On arm64 the line is put back after this call, which covers
+            // whatever faults after it on any pass. On x86-64 nothing is put
+            // back, so what comes after the call is still asked about.
+            if cg[41] == 1
+                acc[4] = 1
             return 0
     if acc[4] == 0 && acc[6] != 0
         if pass_fault(cg, e, acc[6])
@@ -9949,30 +10950,26 @@ stmt_fault_scan(cg, s, acc)
         acc[2] = 1
     return 0
 
-// A call left the callee's line in cur_line. Put the caller's back, but only
-// where this statement can still fault. cg[55] is 0 everywhere else, which is
-// most call sites: a statement whose call is the last thing it does has
-// nothing left to misreport.
-emit_line_restore(cg)
-    if cg[55] > 0
-        asmput("    mov qword ptr [rip+cur_line], " . cg[55])
-    return 0
-
+// On arm64, a call left the callee's line in cur_line. Put the caller's back,
+// but only where this statement can still fault. cg[55] is 0 everywhere else,
+// which is most call sites: a statement whose call is the last thing it does
+// has nothing left to misreport. x86-64 has nothing to put back (line_slot).
 a64_line_restore(cg)
     if cg[55] > 0
         a64_movi("x9", cg[55])
         a64_stg("x9", "cur_line")
     return 0
 
-// Sets cg[55] to the line a call in this statement has to put back, or 0.
-// Answers whether this statement needs its line stored at all.
+// Sets cg[55] to the line a call in this statement has to put back on arm64,
+// or 0. Answers whether this statement needs its line stored at all.
 //
 // Never, in the bundled net library: cg[56] is its first line, or 0 when the
 // program carries none. The library isn't a file the program has, so its line
 // numbers point past the end of the caller's file (`p.w:5841` in a five-line
 // p.w) and no editor can jump there. With none of its statements storing a
 // line, a fault inside it reports the program's own statement that called the
-// verb, which is still in cur_line (SPEC 10.2).
+// verb, which is still in cur_line (SPEC 10.2): left there by that statement
+// on arm64, and put there for the length of the call on x86-64 (lib_enter).
 stmt_line_plan(cg, s, ln)
     cg[55] = 0
     if cg[56] > 0 && ln >= cg[56]
@@ -9991,19 +10988,21 @@ stmt_line_plan(cg, s, ln)
     return acc[2]
 
 // The line a loop stores at the top of every pass, or 0. The statement's own
-// store runs once, before the first pass, and from the second pass on cur_line
-// holds the last line the body stored. So a test that can fault on a later pass
-// has to put the loop's line back each time round, or `loop x` with x set to
-// null in the body reports the body's last line.
+// store runs once, before the first pass, and from the second pass on the line
+// that's stored is the last one the body stored. So a test that can fault on a
+// later pass has to put the loop's line back each time round, or `loop x` with
+// x set to null in the body reports the body's last line.
 //
 // Most tests can't. Whatever didn't fault on the first pass can only fault on
 // a later one if the body changed what it reads (pass_fault), and a counted
 // loop's test reads a number it compares with a local the body leaves alone:
 // `loop i < n`, or `loop i < lcount(xs)` once lcount is inlined to xs[0]. A
-// call to one of the program's functions doesn't count either. Every pass
-// reaches its prologue at the same stack depth, and anything after it that can
-// fault is covered by the line put back after the call. A hoisted `len` runs
-// once, before the loop, and what is left compares against its answer.
+// call to one of the program's functions doesn't count either: every pass
+// reaches its prologue at the same stack depth. On arm64 anything after that
+// call that can fault is covered by the line put back after it. On x86-64
+// nothing is put back, so there it counts like anything else that reads what
+// the call answered. A hoisted `len` runs once, before the loop, and what is
+// left compares against its answer.
 loop_pass_line(cg, s, hn)
     ln = node_ln(s)
     c = s[1]
@@ -10053,18 +11052,144 @@ gen_pinned_step(cg, name, rhs)
         asmput("    add " . h . ", " . k)
     else
         asmput("    sub " . h . ", " . k)
-    asmput("    jo rt_overflow")
+    fj(cg, "jo", "rt_overflow")
+    return 1
+
+// The register a pinned integer local lives in, or "" when it has none.
+acc_home(cg, name)
+    h = env_lookup(cg, name)
+    if is_gpr_home(h)
+        return h
+    return ""
+
+// `x = x + e`, `x = x - e` and `x = x * e` on a pinned local, done in its
+// register. gen_pinned_step is the same for a proved integer stepping by a
+// literal. This takes the rest: any right-hand side, and a local the compiler
+// couldn't classify. The right side is evaluated into rax, the two are tested
+// together for being integers when that isn't already known, and the
+// instruction lands in the local's own register, where the general path loads
+// it into rax, works there and copies the answer back (three moves a pass, on
+// the statement a summing loop is made of). On the way to rt_overflow the
+// register holds a wrapped or half-finished value, and that ends the program,
+// so nothing reads it.
+//
+// Anything that isn't two integers goes out of line, with the operands put
+// where the general path keeps them (rax and rcx), through the same checks in
+// the same order (gen_arith_slow), and the answer comes back into the
+// register. Answers 1 if it emitted the statement.
+gen_pinned_acc(cg, name, rhs)
+    if rhs[0] != 14
+        return 0
+    op = rhs[1]
+    if op != "+" && op != "-" && op != "*"
+        return 0
+    l = rhs[2]
+    if l[0] != 13
+        return 0
+    if l[1] != name
+        return 0
+    h = acc_home(cg, name)
+    if len(h) == 0
+        return 0
+    lk = cg_kind(cg, l)
+    rk = cg_kind(cg, rhs[3])
+    if lk != 0 && lk != 2
+        return 0
+    if rk != 0 && rk != 2
+        return 0
+    // Two proved integers and a literal multiplier is gen_binary's three-
+    // operand imul, which is shorter than anything here.
+    if lk == 0 && rk == 0 && op == "*" && rhs[3][0] == 11
+        return 0
+    tgtreuse = cg[21]
+    cg[21] = 0
+    slow = new_label(cg)
+    opl = new_label(cg)
+    tail = new_label(cg)
+    dn = new_label(cg)
+    // A literal on the right of + or - is the instruction's immediate, and
+    // only the out-of-line path loads it.
+    k = ""
+    if rk == 0 && op != "*"
+        k = int_imm(rhs[3], 0)
+    if len(k) > 0
+        // (two proved integers and a literal step was gen_pinned_step's)
+        asmput("    test " . reg8(h) . ", 1")
+        asmput("    jz " . slow)
+        if op == "+"
+            asmput("    add " . h . ", " . k)
+        else
+            asmput("    sub " . h . ", " . k)
+        fj(cg, "jo", "rt_overflow")
+        asmput(dn . ":")
+        emlater(cg, slow . ":")
+        emlater(cg, "    mov rax, " . h)
+        emlater(cg, "    movabs rcx, " . (rhs[3][1] * 2) + 1)
+    else
+        gen_expr(cg, rhs[3])
+        if lk != 0 || rk != 0
+            if lk == 0
+                asmput("    test al, 1")
+            else if rk == 0
+                asmput("    test " . reg8(h) . ", 1")
+            else
+                asmput("    mov r10, rax")
+                asmput("    and r10, " . h)
+                asmput("    test r10b, 1")
+            asmput("    jz " . slow)
+        // h is 2a+1 and rax is 2b+1
+        if op == "+"
+            asmput("    dec rax")
+            asmput("    add " . h . ", rax")
+            fj(cg, "jo", "rt_overflow")
+        else if op == "-"
+            asmput("    sub " . h . ", rax")
+            fj(cg, "jo", "rt_overflow")
+            asmput("    inc " . h)
+        else
+            asmput("    sar rax, 1")
+            asmput("    dec " . h)
+            asmput("    imul " . h . ", rax")
+            fj(cg, "jo", "rt_overflow")
+            asmput("    inc " . h)
+        if lk == 0 && rk == 0
+            return 1
+        asmput(dn . ":")
+        emlater(cg, slow . ":")
+        emlater(cg, "    mov rcx, rax")
+        emlater(cg, "    mov rax, " . h)
+    gen_arith_slow(cg, rhs, op, lk, rk, tgtreuse, opl, tail, true)
+    // gen_arith_slow leaves through `tail` with the answer in rax. It has no
+    // other way out here: a left operand that isn't an integer is a float, or
+    // it has faulted.
+    emlater(cg, opl . ":")
+    emlater(cg, "    jmp rt_numfault")
+    emlater(cg, tail . ":")
+    emlater(cg, "    mov " . h . ", rax")
+    emlater(cg, "    jmp " . dn)
     return 1
 
 gen_stmt(cg, s)
     ln = node_ln(s)
     st = 0
+    cg[66] = 0
+    // 1 for a function's first statement when the prologue has already stored
+    // its line (emit_frame).
+    stored = cg[73]
+    cg[73] = 0
     if ln > 0
         st = stmt_line_plan(cg, s, ln)
-        // A loop stores its line itself (gen_loop), at the top of each pass
+        // A statement that calls nothing keeps its line in r9, and its faults
+        // write it out on their way (see fj). Anything else stores it here.
+        // A loop does either one itself (gen_loop), at the top of each pass
         // when its test needs it there.
-        if st == 1 && s[0] != 7
-            asmput("    mov qword ptr [rip+cur_line], " . ln)
+        if st == 1
+            if (cg[69] > 0 || s[0] == 7) && lnr_stmt(cg, s) == 1
+                cg[66] = ln
+                if s[0] != 7
+                    asmput("    mov r9d, " . ln)
+            else if s[0] != 7 && stored == 0
+                asmput("    mov dword ptr " . line_slot() . ", " . ln)
     else
         cg[55] = 0
     k = s[0]
@@ -10096,9 +11221,10 @@ gen_stmt(cg, s)
                 if cg[14] == 1 && is_float_acc(cg, tgt, s[2])
                     cg[21] = 1
                 emit_reclaim(cg, tgt[1], s[2])
-                gen_expr(cg, s[2])
+                if gen_pinned_acc(cg, tgt[1], s[2]) == 0
+                    gen_expr(cg, s[2])
+                    asmput("    mov " . env_lookup(cg, tgt[1]) . ", rax")
                 cg[21] = 0
-                asmput("    mov " . env_lookup(cg, tgt[1]) . ", rax")
         else
             gen_index_store(cg, tgt, s[2])
     else if k == 6
@@ -10147,6 +11273,8 @@ gen_stmt(cg, s)
         gen_expr(cg, s[1])
     else if k == 20
         gen_foreach(cg, s)
+    // Whatever follows belongs to another statement, which decides for itself.
+    cg[66] = 0
 
 // ---- a leading guard that needs no frame ----
 //
@@ -10167,8 +11295,9 @@ gen_stmt(cg, s)
 //     no kind check and no fault path;
 //   - E is a parameter (not a raw float, which would need a box), an integer or
 //     singleton literal, or an integer parameter plus or minus an imm32
-//     literal. That last is the `add/sub; jo` gen_binary emits, after the line
-//     store gen_stmt would have made, so an overflow still reports the return;
+//     literal. That last is the `add/sub; jo` gen_binary emits, and the jump
+//     writes the return's line on its way out, so an overflow still reports
+//     the return;
 //   - not a raw-double function (its answer travels in xmm0) and not a hook.
 // Nothing here pushes, calls or touches a local, so there's nothing for the
 // frame, the pins, the rewind's zeroing or the stack guard to do. A path that
@@ -10255,21 +11384,32 @@ fg_guard(cg, params, s)
         eop = e[1]
     else
         return 0
-    // The line stores gen_stmt would make for the `if` and for the `return`. A
-    // compare of two proved integers can't fault, so the first never happens.
-    // It's asked anyway, so the two paths can't disagree.
+    // No line is stored here. rbp is still the caller's, so the slot at
+    // line_slot() is the caller's too, and a store would leave this
+    // function's line in it for the rest of the caller's statement. The `if`
+    // has none to store: a compare of two proved integers can't fault. It's
+    // asked anyway, so that this and gen_stmt can't disagree, and a guard
+    // that did want one would get a frame like any other statement.
     ln = node_ln(s)
     if ln > 0
         if stmt_line_plan(cg, s, ln) == 1
-            asmput("    mov qword ptr [rip+cur_line], " . ln)
+            return 0
     skip = new_label(cg)
     asmput("    mov rax, " . la)
     asmput("    cmp rax, " . rb)
     asmput("    " . jcc_false(c[1]) . " " . skip)
+    // The `return` can fault in one place, the overflow of its add or
+    // subtract. That jump goes to a stub after the function, which writes the
+    // return's line on the way to the fault routine. It lands in the caller's
+    // slot, and by then nothing is going to read it but the fault.
+    ovf = "rt_overflow"
     rln = node_ln(r)
-    if rln > 0
+    if rln > 0 && len(eop) > 0
         if stmt_line_plan(cg, r, rln) == 1
-            asmput("    mov qword ptr [rip+cur_line], " . rln)
+            ovf = new_label(cg)
+            emlater(cg, ovf . ":")
+            emlater(cg, "    mov dword ptr " . line_slot() . ", " . rln)
+            emlater(cg, "    jmp rt_overflow")
     if len(eop) > 0
         if eslot != la
             asmput("    mov rax, " . eslot)
@@ -10277,7 +11417,7 @@ fg_guard(cg, params, s)
             asmput("    add rax, " . eimm)
         else
             asmput("    sub rax, " . eimm)
-        asmput("    jo rt_overflow")
+        asmput("    jo " . ovf)
     else if len(eimm) > 0
         gen_expr(cg, e)
     else if eslot != la
@@ -10305,7 +11445,15 @@ fg_guard(cg, params, s)
 //
 // `guard` is false for a contract wrapper, which has never checked a small
 // frame (its body function checks its own).
-emit_frame(cg, frame, guard)
+//
+// `line` is the line the function's first statement would store before
+// anything else ran, or 0 (first_line). The line slot is the first word of the
+// frame, so a `push` of that line takes the slot and fills it in one
+// instruction, and the statement stores nothing. That's the whole frame of a
+// function with no other slot, which is most small ones, and `sub rsp, 8` on
+// each of their calls was 0.7% of a compiler build. Answers 1 if it pushed the
+// line.
+emit_frame(cg, frame, guard, line)
     if frame >= 4096
         asmput("    lea r11, [rbp - " . frame . "]")
         asmput("    cmp r11, [rip+stack_limit]")
@@ -10320,8 +11468,30 @@ emit_frame(cg, frame, guard)
     if guard
         asmput("    cmp rsp, [rip+stack_limit]")
         asmput("    jb rt_stack")
+    if line > 0 && frame >= 8
+        asmput("    push " . line)
+        if frame > 8
+            asmput("    sub rsp, " . (frame - 8))
+        return 1
     if frame > 0
         asmput("    sub rsp, " . frame)
+    return 0
+
+// The line the first statement of `body` after its leading guards stores on
+// its way in, when it's one gen_stmt would store plainly: the statement can
+// fault, it isn't a loop (gen_loop places its own store), and the function
+// keeps a line at all. gen_stmt asks the same question of the same statement
+// (stmt_line_plan), and a statement at the top of a body is outside every
+// loop, so its line never goes to r9. Otherwise 0.
+first_line(cg, body, nguard)
+    if cg[71] == 0 || nguard >= lcount(body)
+        return 0
+    s = lget(body, nguard)
+    ln = node_ln(s)
+    if s[0] == 7 || ln <= 0
+        return 0
+    if stmt_line_plan(cg, s, ln) == 1
+        return ln
     return 0
 
 mkframe(cg, params, body)
@@ -10333,12 +11503,16 @@ mkframe(cg, params, body)
         i = i + 1
     locals = mklist(8)
     locals = collect_locals(body, locals)
+    // The first slot below rbp is the function's line (line_slot), and the
+    // locals follow it. A function of the bundled library keeps no line, so
+    // its locals start at the top (cg[71]).
+    ls = cg[71]
     j = 0
     loop j < lcount(locals)
-        slot = "[rbp - " . 8 * (j + 1) . "]"
+        slot = "[rbp - " . 8 * (j + 1 + ls) . "]"
         env = add_env(env, lget(locals, j), slot)
         j = j + 1
-    frame = 8 * lcount(locals)
+    frame = 8 * (lcount(locals) + ls)
     cg[2] = env
     cg[15] = compute_escapes(cg, params, body)
     cg[23] = infer_local_kinds(cg, params, body, 1)
@@ -10360,36 +11534,50 @@ mkframe(cg, params, body)
     cg[34] = collect_reclaim(cg, body, reclaim_new())
     // The hottest few integers move into callee-saved registers for the whole
     // body. env_lookup answers with the register from here on, so every read,
-    // write and compare in the generator is unchanged: `mov rax, [rbp - 8]`
-    // just becomes `mov rax, rbx`. Their frame slots stay allocated and unused,
-    // since taking them back would renumber every other local for nothing.
+    // write and compare in the generator is unchanged: `mov rax, [rbp - 16]`
+    // just becomes `mov rax, rbx`.
     cg[39] = pick_pins(cg, params, body, locals)
     pn = lcount(cg[39])
-    cg[40] = frame + 8
-    frame = frame + 8 * pn
-    // The hottest raw-double locals do the same in xmm8-xmm15 (pick_fpins),
-    // saved below the integer pins. A function with no float local takes none
-    // and its frame doesn't change, so a float-free program's code is the same
-    // as it was before float pins existed.
+    // The hottest raw-double locals do the same in xmm8-xmm15 (pick_fpins).
+    // A function with no float local takes none.
     cg[63] = pick_fpins(cg, params, body, locals)
     fpn = lcount(cg[63])
-    cg[64] = frame + 8
-    frame = frame + 8 * fpn
-    if frame % 16 != 0
-        frame = frame + 8
     // The env is rebuilt instead of appended to: add_env appends and
     // env_lookup answers with the first match, so a register added after a
     // slot would never be seen.
+    //
+    // A pinned local gets no frame slot. It lives in its register for the
+    // whole body and nothing reaches a local except through the env, so the
+    // slot was eight bytes of every frame of this function that nothing read.
+    // The locals that are left are numbered again without it.
     if pn > 0 || fpn > 0
         env = {}
         i = 0
         loop i < lcount(params)
             env = add_env(env, lget(params, i), pin_slot_for(cg, lget(params, i), "[rbp + " . 16 + 8 * i . "]"))
             i = i + 1
+        nslot = ls
         j = 0
         loop j < lcount(locals)
-            env = add_env(env, lget(locals, j), pin_slot_for(cg, lget(locals, j), "[rbp - " . 8 * (j + 1) . "]"))
+            h = pin_slot_for(cg, lget(locals, j), "")
+            if len(h) == 0
+                nslot = nslot + 1
+                h = "[rbp - " . 8 * nslot . "]"
+            env = add_env(env, lget(locals, j), h)
             j = j + 1
+        frame = 8 * nslot
+    // Below the locals, the registers the pins took from the caller: the
+    // integer ones, then the float ones. The frame is as many eight-byte slots
+    // as it needs and isn't rounded up to sixteen bytes. Nothing here wants
+    // the stack aligned: the arguments of a call are pushed one word at a
+    // time, so a frame never could count on it, no instruction that needs an
+    // aligned operand takes one from the stack, and what calls into Win32
+    // aligns the stack itself. The rounding cost eight bytes of every frame
+    // with an odd number of slots.
+    cg[40] = frame + 8
+    frame = frame + 8 * pn
+    cg[64] = frame + 8
+    frame = frame + 8 * fpn
     cg[2] = env
     // Leading guards that need no frame run before it exists (fg_guard). A
     // raw-double function answers in xmm0 and a hook body answers to its
@@ -10408,11 +11596,13 @@ mkframe(cg, params, body)
     // soft limit rt_init worked out, so running out of stack is the `stack
     // exhausted` fault (SPEC 10.2) instead of a SIGSEGV (or an access
     // violation on Windows). The branch is almost never taken, so it costs
-    // next to nothing. cur_line still holds the caller's line, the call that
-    // recursed. Emitted for Linux and Windows alike, so the same program
-    // doesn't fault cleanly on one and crash on the other. emit_frame checks
-    // and takes the frame.
-    emit_frame(cg, frame, true)
+    // next to nothing. The fault is reported at the caller's line, the call
+    // that recursed (rt_stack). Emitted for Linux and Windows alike, so the
+    // same program doesn't fault cleanly on one and crash on the other.
+    // emit_frame checks and takes the frame, and says whether it stored the
+    // first statement's line while it was there (cg[73], which gen_stmt reads
+    // once and clears).
+    cg[73] = emit_frame(cg, frame, true, first_line(cg, body, nguard))
     // Save the registers this function is about to take, and load the
     // parameters among them from the slots the caller pushed. This is the one
     // place those slots are still wanted, which is why they're found through
@@ -10525,9 +11715,14 @@ emit_wrapper(cg, name, params)
         after_locals = collect_locals(after[2], after_locals)
     bc = lcount(before_locals)
     ac = lcount(after_locals)
-    frame = 8 * (1 + bc + ac)
-    if frame % 16 != 0
-        frame = frame + 8
+    // The frame, from the top: the wrapper's line (line_slot), `result`, then
+    // for a function of the bundled library the cur_line it was entered with,
+    // then the hooks' locals. The hooks are the program's statements and store
+    // their lines like any others, so the wrapper keeps a line whatever
+    // function it wraps.
+    cg[71] = 1
+    wl = lib_fn(cg, name)
+    frame = 8 * (2 + wl + bc + ac)
     beforeenv = {}
     afterenv = {}
     i = 0
@@ -10536,14 +11731,14 @@ emit_wrapper(cg, name, params)
         beforeenv = add_env(beforeenv, lget(params, i), slot)
         afterenv = add_env(afterenv, lget(params, i), slot)
         i = i + 1
-    off = 16
+    off = 24 + 8 * wl
     bi = 0
     loop bi < bc
         bslot = "[rbp - " . off . "]"
         beforeenv = add_env(beforeenv, lget(before_locals, bi), bslot)
         off = off + 8
         bi = bi + 1
-    afterenv = add_env(afterenv, "result", "[rbp - 8]")
+    afterenv = add_env(afterenv, "result", "[rbp - 16]")
     ai = 0
     loop ai < ac
         aslot = "[rbp - " . off . "]"
@@ -10553,7 +11748,31 @@ emit_wrapper(cg, name, params)
     asmput("fn_" . name . ":")
     asmput("    push rbp")
     asmput("    mov rbp, rsp")
-    emit_frame(cg, frame, false)
+    emit_frame(cg, frame, false, 0)
+    // The wrapper is called like the function it wraps, so until a hook stores
+    // a line of its own, the line here is the caller's: the one the body's
+    // stack guard reports, and a guard of the body's that runs on this frame.
+    //
+    // The caller is the program, whose frame has the line, unless the function
+    // is one of the library's. Then the library can be the caller, with the
+    // line in cur_line and no slot of its own. That cur_line is set aside for
+    // the length of the wrapper, so the hooks report their own lines, and it's
+    // put back on the way out.
+    if wl == 1
+        wown = new_label(cg)
+        asmput("    mov rax, [rip+cur_line]")
+        asmput("    mov [rbp - 24], rax")
+        asmput("    test rax, rax")
+        asmput("    jnz " . wown)
+        asmput("    mov rax, [rbp]")
+        asmput("    mov eax, [rax - 8]")
+        asmput(wown . ":")
+        asmput("    mov " . line_slot() . ", eax")
+        lib_leave(cg)
+    else
+        asmput("    mov rax, [rbp]")
+        asmput("    mov eax, [rax - 8]")
+        asmput("    mov " . line_slot() . ", eax")
     if before != 0
         cg[2] = beforeenv
         cg[15] = compute_escapes(cg, params, before[2])
@@ -10587,10 +11806,14 @@ emit_wrapper(cg, name, params)
         asmput("    mov rax, [rbp + " . 16 + 8 * pi . "]")
         asmput("    push rax")
         pi = pi - 1
+    if wl == 1
+        lib_enter(cg)
     asmput("    call fn_" . name . ".body")
+    if wl == 1
+        lib_leave(cg)
     if lcount(params) > 0
         asmput("    add rsp, " . 8 * lcount(params))
-    asmput("    mov [rbp - 8], rax")
+    asmput("    mov [rbp - 16], rax")
     if after != 0
         cg[2] = afterenv
         aparams = mklist(lcount(params) + 1)
@@ -10620,7 +11843,10 @@ emit_wrapper(cg, name, params)
             k = k + 1
         asmput(passm . ":")
         cg[5] = 0
-    asmput("    mov rax, [rbp - 8]")
+    if wl == 1
+        asmput("    mov rax, [rbp - 24]")
+        asmput("    mov [rip+cur_line], rax")
+    asmput("    mov rax, [rbp - 16]")
     asmput("    mov rsp, rbp")
     asmput("    pop rbp")
     asmput("    ret")
@@ -10959,6 +12185,19 @@ gen_function(cg, name, params, body)
     // buffer itself, if it grew in this window, and rt_reset checks for that
     // and skips the rewind.
     m = mark()
+    // The fault stubs this function has made (lnr_stub), by fault routine. A
+    // map made inside the window the arena is about to rewind, like the
+    // deferred lines, so it's dropped below.
+    cg[67] = {}
+    cg[68] = mklist(8)
+    cg[66] = 0
+    cg[69] = 0
+    cg[70] = 0
+    // Does this function keep a line in its frame? Every function of the
+    // program does, and none of the bundled library's (line_slot).
+    cg[71] = 1
+    if lib_fn(cg, name) == 1
+        cg[71] = 0
     // The row this function's parameters were proved to hold, for mkframe and
     // for every cg_kind that reads a parameter inside the body.
     cg[25] = pk_lookup(cg, name)
@@ -10971,6 +12210,22 @@ gen_function(cg, name, params, body)
     // used to be `_body`, and since word.w has both `pin_scan` and
     // `pin_scan_body`, `fn_pin_scan_body` was defined twice and every call to
     // pin_scan_body ran pin_scan.
+    // A function starts on a 32-byte boundary, for the reason a loop head is
+    // aligned: where an entry falls in the fetch window otherwise depends on
+    // the size of everything emitted before it, and a function that's mostly
+    // its own call and return runs at the mercy of that. fib measured 7%
+    // slower on Windows after an unrelated change shortened the runtime
+    // ahead of it by two bytes and moved its entry from offset 0 to offset 14
+    // of its line.
+    //
+    // Sixteen bytes, which is what a loop head gets, leaves too much to
+    // chance here. With its entry at 0, 16, 32 and 48 of a 64-byte line, fib
+    // takes 5.82, 6.01, 5.61 and 5.91 ms, and a 32-byte boundary keeps it to
+    // the first and the third. Nothing else measured a difference between the
+    // two alignments, compiling included. The padding is at most 31 bytes of
+    // nop that nothing runs, since what comes before ends in a `ret` or a
+    // `jmp`, and it comes to 7 KB of this compiler's binary, 0.3%.
+    asmput("    .align 32")
     if in_before_or_after(cg, name)
         asmput("fn_" . name . ".body:")
         mkframe(cg, params, body)
@@ -10983,6 +12238,7 @@ gen_function(cg, name, params, body)
     // compares, map arms, byte-backed loads), placed after its final `ret` so
     // nothing can fall into them.
     flush_later(cg)
+    lnr_flush(cg)
     reset(m)
     // Everything below pointed into the rewound window. Nothing reads them
     // between functions (each is set again on the way in), but a dangling
@@ -10990,6 +12246,9 @@ gen_function(cg, name, params, body)
     cg[2] = 0
     cg[15] = 0
     cg[16] = mklist(8)
+    cg[66] = 0
+    cg[67] = 0
+    cg[68] = 0
     cg[23] = 0
     cg[25] = 0
     cg[46] = 0
@@ -11097,8 +12356,9 @@ emit_map(cg)
     asmput("# one. Its hash would be an address, so an equal key built separately would")
     asmput("# never find it, and the map couldn't be printed.")
     asmput("rt_map_hash:")
-    asmput("    # A word-backed region is its own promotion, and every literal and every")
-    asmput("    # join result is one. Ask inline, and only a byte-backed key makes the call.")
+    asmput("    # Every literal and every join result is word-backed, and that walk is")
+    asmput("    # first. A byte-backed key has a walk of its own below, which gives the")
+    asmput("    # same hash.")
     asmput("    test rdi, 7")
     asmput("    jnz .mh_notreg")
     asmput("    test qword ptr [rdi - 16], 1")
@@ -11109,8 +12369,28 @@ emit_map(cg)
     asmput("    mov r10, rdi")
     asmput("    jmp rt_regfault")
     asmput(".mh_promote:")
-    asmput("    call rt_bytepromote")
-    asmput("    mov r8, rax")
+    asmput("    # A byte-backed key (one sliced out of a file, or a name out of a source")
+    asmput("    # read from disk) is hashed where it is. Each byte b stands for the")
+    asmput("    # word-backed element 2b+1, so that's what goes into the sum, in the same")
+    asmput("    # order, and the key hashes exactly as its word-backed twin does. Nothing")
+    asmput("    # is copied: promoting first allocated a region eight times the key's size")
+    asmput("    # on every lookup and never gave it back. A byte is always an integer, so")
+    asmput("    # there's no character test to make.")
+    asmput("    mov rcx, [rdi]")
+    asmput("    mov rax, 5381")
+    asmput("    test rcx, rcx")
+    asmput("    jz .mh_d")
+    asmput("    mov rdx, rcx")
+    asmput(".mh_bl:")
+    asmput("    movzx r9, byte ptr [rdi + rdx + 7]")
+    asmput("    lea r9, [r9 + r9 + 1]")
+    asmput("    mov r10, rax")
+    asmput("    shl r10, 5")
+    asmput("    add rax, r10")
+    asmput("    add rax, r9")
+    asmput("    dec rdx")
+    asmput("    jnz .mh_bl")
+    asmput("    jmp .mh_d")
     asmput(".mh_go:")
     asmput("    mov rcx, [r8]")
     asmput("    mov rax, 5381")
@@ -11202,41 +12482,49 @@ emit_map(cg)
     asmput(".ke_no:")
     asmput("    xor rax, rax")
     asmput("    ret")
-    asmput("    # One side is byte-backed (a key sliced out of a file). Promote both and")
-    asmput("    # compare, so such a key still matches the literal that spells it. The")
-    asmput("    # lengths already agree.")
+    asmput("    # One side is byte-backed (a key sliced out of a file), and it still has")
+    asmput("    # to match the literal that spells it. The lengths already agree.")
     asmput(".ke_bytes:")
-    asmput("    push rbx")
-    asmput("    push r12")
-    asmput("    push r13")
-    asmput("    mov r12, rdi")
-    asmput("    mov r13, rsi")
-    asmput("    call rt_bytepromote")
-    asmput("    mov r12, rax")
-    asmput("    mov rdi, r13")
-    asmput("    call rt_bytepromote")
-    asmput("    mov r13, rax")
-    asmput("    mov rcx, [r12]")
+    asmput("    # rcx is the length both have. Each side is read with the load its own")
+    asmput("    # backing wants, a byte b standing for the word 2b+1, and nothing is")
+    asmput("    # copied. (Both sides used to be promoted first, two allocations a probe")
+    asmput("    # that were never given back.)")
     asmput("    xor rdx, rdx")
     asmput("    test rcx, rcx")
-    asmput("    jz .keb_yes")
-    asmput(".keb_l:")
-    asmput("    mov rbx, [r12 + rdx*8 + 8]")
-    asmput("    cmp rbx, [r13 + rdx*8 + 8]")
-    asmput("    jne .keb_no")
+    asmput("    jz .ke_yes")
+    asmput("    test qword ptr [rdi - 16], 1")
+    asmput("    jz .ke_wb")
+    asmput("    test qword ptr [rsi - 16], 1")
+    asmput("    jz .ke_bw")
+    asmput(".ke_bb:")
+    asmput("    movzx r10, byte ptr [rdi + rdx + 8]")
+    asmput("    movzx r11, byte ptr [rsi + rdx + 8]")
+    asmput("    cmp r10, r11")
+    asmput("    jne .ke_no")
     asmput("    inc rdx")
     asmput("    cmp rdx, rcx")
-    asmput("    jl .keb_l")
-    asmput(".keb_yes:")
-    asmput("    mov rax, 1")
-    asmput("    jmp .keb_r")
-    asmput(".keb_no:")
-    asmput("    xor rax, rax")
-    asmput(".keb_r:")
-    asmput("    pop r13")
-    asmput("    pop r12")
-    asmput("    pop rbx")
-    asmput("    ret")
+    asmput("    jl .ke_bb")
+    asmput("    jmp .ke_yes")
+    asmput(".ke_bw:")
+    asmput("    # rdi byte-backed, rsi word-backed")
+    asmput("    movzx r10, byte ptr [rdi + rdx + 8]")
+    asmput("    lea r10, [r10 + r10 + 1]")
+    asmput("    cmp r10, [rsi + rdx*8 + 8]")
+    asmput("    jne .ke_no")
+    asmput("    inc rdx")
+    asmput("    cmp rdx, rcx")
+    asmput("    jl .ke_bw")
+    asmput("    jmp .ke_yes")
+    asmput(".ke_wb:")
+    asmput("    # rdi word-backed, rsi byte-backed")
+    asmput("    movzx r10, byte ptr [rsi + rdx + 8]")
+    asmput("    lea r10, [r10 + r10 + 1]")
+    asmput("    cmp r10, [rdi + rdx*8 + 8]")
+    asmput("    jne .ke_no")
+    asmput("    inc rdx")
+    asmput("    cmp rdx, rcx")
+    asmput("    jl .ke_wb")
+    asmput("    jmp .ke_yes")
     asmput("")
     asmput("# rt_map_find: rdi = cell, rsi = key -> rax = 1 + pair position, or 0. rdx =")
     asmput("# the slot the probe stopped on, so set can insert there without probing")
@@ -14257,15 +15545,15 @@ emit_emitbuf(cg)
     asmput("    pop rcx")
     asmput("    mov r15, rax")
     asmput("    mov [r15], r14")
-    asmput("    xor rdx, rdx")
-    asmput(".ap_copy:")
-    asmput("    cmp rdx, r14")
-    asmput("    jge .ap_copied")
-    asmput("    movzx rax, byte ptr [r12 + rdx + 8]")
-    asmput("    mov [r15 + rdx + 8], al")
-    asmput("    inc rdx")
-    asmput("    jmp .ap_copy")
-    asmput(".ap_copied:")
+    asmput("    # the bytes so far, into the new buffer as one block (megabytes, when")
+    asmput("    # the compiler builds itself)")
+    asmput("    push rcx")
+    asmput("    lea rsi, [r12 + 8]")
+    asmput("    lea rdi, [r15 + 8]")
+    asmput("    mov rcx, r14")
+    asmput("    cld")
+    asmput("    rep movsb")
+    asmput("    pop rcx")
     asmput("    mov r12, r15")
     asmput("    mov [rip+emit_ptr], r12")
     asmput("    mov [rip+emit_cap], rcx")
@@ -14284,14 +15572,13 @@ emit_emitbuf(cg)
     asmput("    inc rcx")
     asmput("    jmp .ap_put")
     asmput(".ap_bput:")
-    asmput("    cmp rcx, r13")
-    asmput("    jge .ap_putd")
-    asmput("    movzx rax, byte ptr [rbx + rcx + 8]")
-    asmput("    mov rdx, r14")
-    asmput("    add rdx, rcx")
-    asmput("    mov [r12 + rdx + 8], al")
-    asmput("    inc rcx")
-    asmput("    jmp .ap_bput")
+    asmput("    # a byte-backed line is copied as one block: a literal line, or a")
+    asmput("    # whole run of them the compiler joined (merge_asmputs)")
+    asmput("    lea rsi, [rbx + 8]")
+    asmput("    lea rdi, [r12 + r14 + 8]")
+    asmput("    mov rcx, r13")
+    asmput("    cld")
+    asmput("    rep movsb")
     asmput(".ap_putd:")
     asmput("    mov rdx, r14")
     asmput("    add rdx, r13")
@@ -15104,47 +16391,159 @@ a64_emit_sockets(cg)
     asmput("    mov x0, #1")
     asmput("    ret")
 
+// ---- the literal pool's lines ----
+// The pool is the longest text the compiler emits: a number for every
+// character of every string literal. So its lines are written straight into
+// one scratch buffer of bytes, `sb[0]`, that every line reuses and that grows
+// when a line needs more, and a number's digits come out of a table instead
+// of out of a division for each. (Each number used to be a region of its own
+// from num_to_str, kept in a list, measured, and copied into the line.) The
+// line handed to asmput is the part of the scratch that was filled.
+
+// The decimal digits of 0 to 999, three characters each with leading zeros,
+// which lit_num reads.
+dec_table()
+    t = bytes(3000)
+    k = 0
+    a = 48
+    loop a < 58
+        b = 48
+        loop b < 58
+            c = 48
+            loop c < 58
+                t[k] = a
+                t[k + 1] = b
+                t[k + 2] = c
+                k = k + 3
+                c = c + 1
+            b = b + 1
+        a = a + 1
+    return t
+
+// Write the digits of v (0 or more) at line[k], and answer the index after
+// them. Under 1000 it's one to three reads of the table. A longer number is
+// its leading digits, the same way, and then its last three in full.
+lit_num(line, k, dt, v)
+    if v < 1000
+        p = v * 3
+        if v >= 100
+            line[k] = dt[p]
+            k = k + 1
+        if v >= 10
+            line[k] = dt[p + 1]
+            k = k + 1
+        line[k] = dt[p + 2]
+        return k + 1
+    hi = idiv(v, 1000)
+    k = lit_num(line, k, dt, hi)
+    p = (v - hi * 1000) * 3
+    line[k] = dt[p]
+    line[k + 1] = dt[p + 1]
+    line[k + 2] = dt[p + 2]
+    return k + 3
+
+// The scratch, with room for at least `need` bytes.
+lit_room(sb, need)
+    if len(sb[0]) < need
+        sb[0] = bytes(need * 2)
+    return sb[0]
+
+// Write text at line[k] and answer the index after it.
+lit_text(line, k, t)
+    i = 0
+    loop i < len(t)
+        line[k + i] = t[i]
+        i = i + 1
+    return k + len(t)
+
+// A literal's first three words: the flags (0, or 1 for byte-backed), the
+// capacity and the length, both n.
+lit_head(line, dt, flags, n)
+    k = lit_text(line, 0, "    .quad ")
+    k = lit_num(line, k, dt, flags)
+    line[k] = 44
+    line[k + 1] = 32
+    k = lit_num(line, k + 2, dt, n)
+    line[k] = 44
+    line[k + 1] = 32
+    return lit_num(line, k + 2, dt, n)
+
 // A byte-backed literal: the region header with the byte-backed flag, then the
 // bytes themselves, padded to a word.
-blob_line(b)
+//
+// Bytes that are all text (printable ASCII, tab, newline and return) go out as
+// `.ascii` strings, a character for a byte, one string for each line of the
+// text. That's what the bundled net library's source is, and it's four times
+// shorter to write and to assemble than a `.byte` list. Any other blob is a
+// `.byte` list, where every value can be written.
+blob_emit(b, dt, sb)
     n = len(b)
-    head = "    .quad 1, " . n . ", " . n . "\n    .byte "
+    line = lit_room(sb, 64)
+    k = lit_head(line, dt, 1, n)
+    asmput(copy(line, 0, k))
     pad = 0
     if n % 8 != 0
         pad = 8 - (n % 8)
-    // Measure before allocating, and fill by index afterwards, the same way
-    // lit_line does and for the same reason: `s = s . x` in a loop is an
-    // amortized append only under a code generator that recognizes it, and
-    // the Python bootstrap seed's doesn't. The net library is embedded as one
-    // blob per module, the biggest tens of KB, so the difference is O(n)
-    // against O(n^2).
-    parts = mklist(8)
-    total = len(head)
+    plain = 1
     i = 0
     loop i < n
-        d = num_to_str(b[i])
-        parts = ladd_grow(parts, d)
-        total = total + len(d)
-        if i > 0
-            total = total + 1
+        c = b[i]
+        if (c < 32 && c != 9 && c != 10 && c != 13) || c > 126
+            plain = 0
+            break
         i = i + 1
-    total = total + pad * 2
-    line = text(total)
-    k = 0
-    loop k < len(head)
-        line[k] = head[k]
-        k = k + 1
+    if plain == 1
+        // every byte is at most two characters, and the directive and its
+        // quotes are 14 more
+        line = lit_room(sb, n * 2 + 16)
+        i = 0
+        loop i < n
+            k = lit_text(line, 0, "    .ascii \"")
+            more = 1
+            loop more == 1 && i < n
+                c = b[i]
+                i = i + 1
+                if c == 10
+                    line[k] = 92
+                    line[k + 1] = 110
+                    k = k + 2
+                    more = 0
+                else if c == 34 || c == 92
+                    line[k] = 92
+                    line[k + 1] = c
+                    k = k + 2
+                else if c == 9
+                    line[k] = 92
+                    line[k + 1] = 116
+                    k = k + 2
+                else if c == 13
+                    line[k] = 92
+                    line[k + 1] = 114
+                    k = k + 2
+                else
+                    line[k] = c
+                    k = k + 1
+            line[k] = 34
+            asmput(copy(line, 0, k + 1))
+        if pad > 0
+            k = lit_text(line, 0, "    .byte 0")
+            i = 1
+            loop i < pad
+                line[k] = 44
+                line[k + 1] = 48
+                k = k + 2
+                i = i + 1
+            asmput(copy(line, 0, k))
+        return 0
+    // each value is at most three digits and a comma
+    line = lit_room(sb, 16 + (n + pad) * 4)
+    k = lit_text(line, 0, "    .byte ")
     i = 0
     loop i < n
         if i > 0
             line[k] = 44
             k = k + 1
-        d = lget(parts, i)
-        m = 0
-        loop m < len(d)
-            line[k] = d[m]
-            k = k + 1
-            m = m + 1
+        k = lit_num(line, k, dt, b[i])
         i = i + 1
     i = 0
     loop i < pad
@@ -15152,48 +16551,26 @@ blob_line(b)
         line[k + 1] = 48
         k = k + 2
         i = i + 1
-    return line
+    asmput(copy(line, 0, k))
 
 // One `.quad` line for a string literal: the header (flags 0, then the
 // capacity), the length, then every element as a tagged integer. Capacity
 // equals length, so the first `s = s . x` on a literal always reallocates
 // instead of writing into the read-only pool.
 //
-// The line is assembled by index into one right-sized region. Built as
-// `line = line . ", " . v` in a loop, it would copy the whole prefix twice per
-// element under a code generator without the in-place append (the Python
-// seed's), which is quadratic, and the literal pool is the longest text the
-// compiler emits. That one loop used to dominate the compiler's peak memory.
-lit_line(elems)
+// An element is a code point, so its tagged form is at most seven digits.
+// Room is kept for nineteen, the most any integer has.
+lit_line(elems, dt, sb)
     n = len(elems)
-    head = "    .quad 0, " . n . ", " . n
-    sep = ", "
-    parts = mklist(8)
-    total = len(head)
+    line = lit_room(sb, 64 + n * 21)
+    k = lit_head(line, dt, 0, n)
     j = 0
     loop j < n
-        d = num_to_str((elems[j] * 2) + 1)
-        parts = ladd_grow(parts, d)
-        total = total + len(sep) + len(d)
+        line[k] = 44
+        line[k + 1] = 32
+        k = lit_num(line, k + 2, dt, (elems[j] * 2) + 1)
         j = j + 1
-    line = text(total)
-    k = 0
-    loop k < len(head)
-        line[k] = head[k]
-        k = k + 1
-    j = 0
-    loop j < n
-        line[k] = sep[0]
-        line[k + 1] = sep[1]
-        k = k + 2
-        d = lget(parts, j)
-        m = 0
-        loop m < len(d)
-            line[k] = d[m]
-            k = k + 1
-            m = m + 1
-        j = j + 1
-    return line
+    return copy(line, 0, k)
 
 // One 8-byte .bss slot per distinct float literal, for both backends. Each
 // value is worked out at compile time (f64_hex), emit_float_pool_init (or
@@ -15231,45 +16608,48 @@ gen_data(cg)
     asmput("litpool:")
     lits = cg[4]
     flags = cg[47]
+    dt = dec_table()
+    sb = text(1)
+    sb[0] = bytes(4096)
     i = 0
     loop i < lcount(lits)
         if lget(flags, i) == 1
-            asmput(blob_line(lget(lits, i)))
+            blob_emit(lget(lits, i), dt, sb)
         else
-            asmput(lit_line(lget(lits, i)))
+            asmput(lit_line(lget(lits, i), dt, sb))
         i = i + 1
     // kind()'s answers. They sit inside the literal pool, so the write guard
     // (anything below litpool_top is a literal) makes `kind(x)[0] = 65` fault
     // with "write to a literal" instead of corrupting every later answer.
     if cg[33] == 1
         asmput("kindlit_num:")
-        asmput(lit_line("number"))
+        asmput(lit_line("number", dt, sb))
         asmput("kindlit_text:")
-        asmput(lit_line("text"))
+        asmput(lit_line("text", dt, sb))
         asmput("kindlit_list:")
-        asmput(lit_line("array"))
+        asmput(lit_line("array", dt, sb))
         asmput("kindlit_bytes:")
-        asmput(lit_line("bytes"))
+        asmput(lit_line("bytes", dt, sb))
         asmput("kindlit_map:")
-        asmput(lit_line("map"))
+        asmput(lit_line("map", dt, sb))
         asmput("kindlit_bool:")
-        asmput(lit_line("boolean"))
+        asmput(lit_line("boolean", dt, sb))
         asmput("kindlit_null:")
-        asmput(lit_line("null"))
+        asmput(lit_line("null", dt, sb))
         asmput("kindlit_none:")
-        asmput(lit_line("none"))
+        asmput(lit_line("none", dt, sb))
     // The four singletons' names are always emitted: any program can receive
     // one without writing one (json.parse, number()), and gating these on a
     // literal in the source would print a value the program legitimately holds
     // as garbage. It's about 230 bytes, once.
     asmput("siglit_null:")
-    asmput(lit_line("null"))
+    asmput(lit_line("null", dt, sb))
     asmput("siglit_false:")
-    asmput(lit_line("false"))
+    asmput(lit_line("false", dt, sb))
     asmput("siglit_true:")
-    asmput(lit_line("true"))
+    asmput(lit_line("true", dt, sb))
     asmput("siglit_none:")
-    asmput(lit_line("none"))
+    asmput(lit_line("none", dt, sb))
     asmput("litpool_end:")
     asmput("jwlit_true: .ascii \"true\"")
     asmput("jwlit_false: .ascii \"false\"")
@@ -15442,7 +16822,17 @@ gen_data(cg)
     // instead of reporting itself over the fault that is already under way.
     asmput("outfirst: .space 8")
     asmput("outquiet: .space 8")
+    // On arm64, the line of the running statement. On x86-64 that's in the
+    // running function's frame, and this is 0 unless something has a line to
+    // report in its place: the program's statement that called into the
+    // bundled library, for as long as the library runs, or the out() whose
+    // staged bytes couldn't be written (rt_curline).
     asmput("cur_line: .space 8")
+    if cg[41] == 0
+        // The frame _start hands the top level: rbp points at base_frame, and
+        // the eight bytes below it are its line slot (line_slot).
+        asmput("base_line: .space 8")
+        asmput("base_frame: .space 16")
     // The stack-overflow guard, on every target (gen_data serves both
     // backends): stack_base is the stack pointer at entry, and stack_limit is
     // the address below which a prologue check jumps to rt_stack. rlim_buf
@@ -15515,7 +16905,8 @@ gen_data(cg)
 
 gen_program(cg, prog)
     items = prog[1]
-    tops = mklist(8192)
+    merge_asmput_items(cg, items)
+    tops = mklist(64)
     i = 0
     loop i < lcount(items)
         it = lget(items, i)
@@ -15557,6 +16948,12 @@ gen_program(cg, prog)
     // is the highest address this thread's stack will hold. Both targets need it
     // for the stack-overflow guard.
     asmput("    mov [rip+stack_base], rsp")
+    // A fault finds its line through rbp (line_slot), so rbp is a frame from
+    // the first instruction: one in .bss whose line is 1, since no file has a
+    // line 0. A fault before any statement has stored a line reads it: the
+    // region map in rt_init, or the stack guard in the top level's prologue.
+    asmput("    lea rbp, [rip+base_frame]")
+    asmput("    mov dword ptr " . line_slot() . ", 1")
     asmput("    call rt_init")
     emit_float_pool_init(cg)
     asmput("    call fn__toplevel")
@@ -15664,10 +17061,13 @@ emit_cacerts(cg)
     asmput("# owns them, and CertEnumCertificatesInStore frees each context as it hands")
     asmput("# back the next, which is why each one is copied out right away.")
     asmput("rt_cacerts:")
-    asmput("    push rbp")
-    asmput("    mov rbp, rsp")
+    // The stack is realigned for the Win32 calls with the entry rsp kept in
+    // the frame and not in rbp: rt_balloc can fault, and a fault finds its
+    // line through rbp (line_slot).
+    asmput("    mov rax, rsp")
     asmput("    and rsp, -16")
-    asmput("    sub rsp, 96")
+    asmput("    sub rsp, 112")
+    asmput("    mov [rsp+96], rax")
     asmput("    mov [rsp+64], rbx")
     asmput("    mov [rsp+72], r12")
     asmput("    mov [rsp+80], r14")
@@ -15749,8 +17149,7 @@ emit_cacerts(cg)
     asmput("    mov r12, [rsp+72]")
     asmput("    mov r14, [rsp+80]")
     asmput("    mov r15, [rsp+88]")
-    asmput("    mov rsp, rbp")
-    asmput("    pop rbp")
+    asmput("    mov rsp, [rsp+96]")
     asmput("    ret")
     asmput("")
 
@@ -15799,10 +17198,11 @@ emit_nameservers(cg)
     asmput("# that didn't end couldn't hold this forever. What the text says is")
     asmput("# net.w's to check: this copies, it doesn't parse.")
     asmput("rt_nameservers:")
-    asmput("    push rbp")
-    asmput("    mov rbp, rsp")
+    // The entry rsp is kept in the frame, not in rbp (see rt_cacerts).
+    asmput("    mov rax, rsp")
     asmput("    and rsp, -16")
-    asmput("    sub rsp, 96")
+    asmput("    sub rsp, 112")
+    asmput("    mov [rsp+96], rax")
     asmput("    mov [rsp+64], rbx")
     asmput("    mov [rsp+72], r12")
     asmput("    mov [rsp+80], r14")
@@ -15892,8 +17292,7 @@ emit_nameservers(cg)
     asmput("    mov r12, [rsp+72]")
     asmput("    mov r14, [rsp+80]")
     asmput("    mov r15, [rsp+88]")
-    asmput("    mov rsp, rbp")
-    asmput("    pop rbp")
+    asmput("    mov rsp, [rsp+96]")
     asmput("    ret")
     asmput("")
 
@@ -15920,10 +17319,11 @@ emit_image(cg)
     asmput("# path Windows has, so the answer is never cut short. Then it's converted to")
     asmput("# UTF-8, measured first and written into a region of exactly that size.")
     asmput("rt_image:")
-    asmput("    push rbp")
-    asmput("    mov rbp, rsp")
+    // The entry rsp is kept in the frame, not in rbp (see rt_cacerts).
+    asmput("    mov rax, rsp")
     asmput("    and rsp, -16")
-    asmput("    sub rsp, 96")
+    asmput("    sub rsp, 112")
+    asmput("    mov [rsp+96], rax")
     asmput("    mov [rsp+64], rbx")
     asmput("    mov [rsp+72], r12")
     asmput("    mov [rsp+80], r13")
@@ -15978,8 +17378,7 @@ emit_image(cg)
     asmput("    mov rbx, [rsp+64]")
     asmput("    mov r12, [rsp+72]")
     asmput("    mov r13, [rsp+80]")
-    asmput("    mov rsp, rbp")
-    asmput("    pop rbp")
+    asmput("    mov rsp, [rsp+96]")
     asmput("    ret")
     asmput("")
 
@@ -15987,10 +17386,6 @@ emit_runtime(cg)
     asmput("")
     asmput("# ===== runtime =====")
     asmput("rt_init:")
-    // A fault before any statement has stored its line (the stack guard in the
-    // top level's prologue, or the region map below) is reported at line 1,
-    // since no file has a line 0.
-    asmput("    mov qword ptr [rip+cur_line], 1")
     if cg[12] == 0
         // Linux: argc and argv are on the entry stack. rt_init was called, so
         // its return address is at rsp, argc at rsp+8 and argv[0] at rsp+16.
@@ -16822,9 +18217,11 @@ emit_runtime(cg)
     asmput("# (fs.read output) is copied into a fresh word-backed region, each byte tagged")
     asmput("# as an integer. Routines that walk elements 8 bytes at a time and have no byte")
     asmput("# path promote on the way in (ordering, find, number, sort, split, pad, exec,")
-    asmput("# a mixed join or append, the map's key hash and compare, the JSON writer), so a")
-    asmput("# byte-backed region behaves the same everywhere. Clobbers rax, r10 and r11, and")
-    asmput("# rdi when it copies. A map faults; any other non-region comes back as itself.")
+    asmput("# an append of words onto bytes, the JSON writer), so a byte-backed region")
+    asmput("# behaves the same everywhere. A mixed join, an append of bytes onto words and")
+    asmput("# a map's key hash and compare read the bytes where they are instead.")
+    asmput("# Clobbers rax, r10 and r11, and rdi when it copies. A map faults; any other")
+    asmput("# non-region comes back as itself.")
     asmput("rt_bytepromote:")
     asmput("    # The region test comes first. At nearly every call the answer is the")
     asmput("    # argument itself, so a word-backed region should take the shortest")
@@ -17452,6 +18849,28 @@ emit_runtime(cg)
     asmput("    pop rbx")
     asmput("    ret")
     asmput("")
+    asmput("# rt_xmove: rsi = a region, rcx = its length, rdi = where its elements go, as")
+    asmput("# words. A word-backed region is rt_wmove's block copy. A byte-backed one is")
+    asmput("# widened, each byte b stored as the tagged word 2b+1. rdi comes back past")
+    asmput("# what was written, as rt_wmove leaves it. Clobbers rcx, rsi, r10 and what")
+    asmput("# rt_wmove does.")
+    asmput("rt_xmove:")
+    asmput("    test qword ptr [rsi - 16], 1")
+    asmput("    lea rsi, [rsi + 8]")
+    asmput("    jz rt_wmove")
+    asmput("    test rcx, rcx")
+    asmput("    jz .xm_done")
+    asmput(".xm_b:")
+    asmput("    movzx r10, byte ptr [rsi]")
+    asmput("    lea r10, [r10 + r10 + 1]")
+    asmput("    mov [rdi], r10")
+    asmput("    inc rsi")
+    asmput("    add rdi, 8")
+    asmput("    dec rcx")
+    asmput("    jnz .xm_b")
+    asmput(".xm_done:")
+    asmput("    ret")
+    asmput("")
     asmput("# rt_wmove: copy rcx words from [rsi] to [rdi], forward, and leave rsi and")
     asmput("# rdi just past them with rcx 0, as `rep movsq` does. Below 256 words (2 KiB)")
     asmput("# the string op's startup costs more than the copy, so those go 32 bytes at a")
@@ -17539,26 +18958,26 @@ emit_runtime(cg)
     asmput("    pop rbx")
     asmput("    ret")
     asmput(".join_words:")
-    asmput("    mov rdi, r12")
-    asmput("    mov rsi, r13")
-    asmput("    call rt_promote2")
-    asmput("    mov r12, rdi")
-    asmput("    mov r13, rsi")
+    asmput("    # At least one side is word-backed, so the result is. Each side is")
+    asmput("    # copied straight into it by rt_xmove, which widens a byte-backed one as")
+    asmput("    # it goes. (A byte-backed side used to be promoted first: a word-backed")
+    asmput("    # copy made in the arena, read once and left there.) The length cell is")
+    asmput("    # the element count for either backing.")
     asmput("    mov r14, [r12]")
     asmput("    mov r15, [r13]")
     asmput("    mov rdi, r14")
     asmput("    add rdi, r15")
     asmput("    call rt_ralloc")
     asmput("    mov rbx, rax")
-    asmput("    # Copy both sides with rt_wmove. rdi carries on from the end of side A")
-    asmput("    # into side B, so the two copies need no index arithmetic.")
-    asmput("    lea rsi, [r12 + 8]")
+    asmput("    # rdi carries on from the end of side A into side B, so the two copies")
+    asmput("    # need no index arithmetic.")
     asmput("    lea rdi, [rbx + 8]")
+    asmput("    mov rsi, r12")
     asmput("    mov rcx, r14")
-    asmput("    call rt_wmove")
-    asmput("    lea rsi, [r13 + 8]")
+    asmput("    call rt_xmove")
+    asmput("    mov rsi, r13")
     asmput("    mov rcx, r15")
-    asmput("    call rt_wmove")
+    asmput("    call rt_xmove")
     asmput("    mov rax, rbx")
     asmput("    pop r15")
     asmput("    pop r14")
@@ -17627,11 +19046,18 @@ emit_runtime(cg)
     asmput("    jnz .app_bytes")
     asmput("    jmp .app_words")
     asmput(".app_promote:")
+    asmput("    # The sides differ. A byte-backed x onto a word-backed s is the word path")
+    asmput("    # as it stands: rt_xmove widens x as it copies it in, so nothing is")
+    asmput("    # promoted, and s can still grow where it is. (Promoting x put a copy of")
+    asmput("    # it after s in the arena, which made s no longer the last block and cost")
+    asmput("    # every such append a new buffer.) The other way round, s itself has to")
+    asmput("    # become word-backed, and that copy is then the arena's last block, so")
+    asmput("    # the append grows it in place.")
+    asmput("    test r11, 1")
+    asmput("    jnz .app_words")
     asmput("    mov rdi, r12")
-    asmput("    mov rsi, r13")
-    asmput("    call rt_promote2")
-    asmput("    mov r12, rdi")
-    asmput("    mov r13, rsi")
+    asmput("    call rt_bytepromote")
+    asmput("    mov r12, rax")
     asmput(".app_words:")
     asmput("    mov r14, [r12]")
     asmput("    mov r15, [r13]")
@@ -17644,9 +19070,9 @@ emit_runtime(cg)
     asmput("    # rbx brings the new length in from every path that reaches here, so the")
     asmput("    # sum is worked out once for both the capacity test and the store.")
     asmput("    lea rdi, [r12 + r14*8 + 8]")
-    asmput("    lea rsi, [r13 + 8]")
+    asmput("    mov rsi, r13")
     asmput("    mov rcx, r15")
-    asmput("    call rt_wmove")
+    asmput("    call rt_xmove")
     asmput("    mov [r12], rbx")
     asmput("    mov rax, r12")
     asmput("    jmp .app_done")
@@ -17709,9 +19135,9 @@ emit_runtime(cg)
     asmput("    lea rdi, [rbx + 8]")
     asmput("    mov rcx, r14")
     asmput("    call rt_wmove")
-    asmput("    lea rsi, [r13 + 8]")
+    asmput("    mov rsi, r13")
     asmput("    mov rcx, r15")
-    asmput("    call rt_wmove")
+    asmput("    call rt_xmove")
     asmput("    mov rax, rbx")
     asmput("    jmp .app_done")
     asmput(".app_bytes:")
@@ -18318,7 +19744,7 @@ emit_runtime(cg)
     asmput("    ret")
     asmput("")
     asmput("# rt_obuf_flush: write the staged bytes to out_fd and empty the buffer. What")
-    asmput("# gets staged next belongs to the running statement, so outfirst = cur_line.")
+    asmput("# gets staged next belongs to the running statement, so outfirst is its line.")
     asmput("rt_obuf_flush:")
     asmput("    mov rdx, [rip+outblen]")
     asmput("    test rdx, rdx")
@@ -18327,7 +19753,7 @@ emit_runtime(cg)
     asmput("    call rt_wout")
     asmput("    mov qword ptr [rip+outblen], 0")
     asmput("    mov qword ptr [rip+outmark], 0")
-    asmput("    mov rax, [rip+cur_line]")
+    asmput("    call rt_curline")
     asmput("    mov [rip+outfirst], rax")
     asmput(".obf_done:")
     asmput("    ret")
@@ -18788,7 +20214,7 @@ emit_runtime(cg)
     asmput("    # write of it is reported at.")
     asmput("    cmp qword ptr [rip+outblen], 0")
     asmput("    jne .out_go")
-    asmput("    mov rax, [rip+cur_line]")
+    asmput("    call rt_curline")
     asmput("    mov [rip+outfirst], rax")
     asmput(".out_go:")
     asmput("    call rt_isreg")
@@ -19769,11 +21195,12 @@ emit_runtime(cg)
 // A statement stores its line in the files taken together (app.w first, then
 // the others), and the file is worked out here, once something has already
 // gone wrong. cg[57] holds each file's first line in order, and the file is the
-// last one that starts at or before cur_line: the walk srcloc makes for a
+// last one that starts at or before that line: the walk srcloc makes for a
 // compile error, unrolled into one compare per file.
 emit_failhdr_files(cg)
     files = cg[57]
-    asmput("    mov rcx, [rip+cur_line]")
+    asmput("    call rt_curline")
+    asmput("    mov rcx, rax")
     i = lcount(files) - 1
     loop i >= 1
         f = lget(files, i)
@@ -19802,7 +21229,8 @@ emit_failhdr_files(cg)
     asmput("    mov rdx, 1")
     emit_syscall(cg)
     asmput("    pop r9")
-    asmput("    mov rdi, [rip+cur_line]")
+    asmput("    call rt_curline")
+    asmput("    mov rdi, rax")
     asmput("    sub rdi, r9")
 
 // The rest of the x86-64 runtime: the module parts, each emitted only for a
@@ -19822,6 +21250,19 @@ emit_runtime2(cg)
     if cg[33] == 1
         emit_kind(cg)
     asmput("# ----- fault handlers: write message to stderr, exit 70 -----")
+    // The line a fault raised now is reported at: the running function's own,
+    // from its frame (line_slot), unless cur_line holds one to report in its
+    // place. rbp is the running function's frame all the way down through the
+    // runtime, which is why nothing in the runtime that can fault, or that
+    // calls something that can, may change rbp.
+    asmput("# rt_curline: -> rax = the line of the running statement. Keeps every other register.")
+    asmput("rt_curline:")
+    asmput("    mov rax, [rip+cur_line]")
+    asmput("    test rax, rax")
+    asmput("    jnz .curline_ret")
+    asmput("    mov eax, [rbp - 8]")
+    asmput(".curline_ret:")
+    asmput("    ret")
     // rt_failhdr writes `<file>:<line>: ` and returns; every fault path calls it
     // first and then prints its own text, so every fault has the same form.
     asmput("rt_failhdr:")
@@ -19847,7 +21288,8 @@ emit_runtime2(cg)
         asmput("    lea rsi, [rip+err_colon]")
         asmput("    mov rdx, 1")
         emit_syscall(cg)
-        asmput("    mov rdi, [rip+cur_line]")
+        asmput("    call rt_curline")
+        asmput("    mov rdi, rax")
     asmput("    mov rsi, 2")
     asmput("    call rt_putnum")
     asmput("    mov rax, 1")
@@ -19918,7 +21360,12 @@ emit_runtime2(cg)
         asmput("    lea rdi, [rip+err_rand]")
         asmput("    mov rsi, 49")
         asmput("    jmp rt_fail")
+    // Only a prologue comes here (emit_frame), with rbp already the new
+    // frame, which has no line yet. The fault belongs to the call that went
+    // too deep, so rbp goes back to the caller's frame, whose line is that
+    // call's.
     asmput("rt_stack:")
+    asmput("    mov rbp, [rbp]")
     asmput("    lea rdi, [rip+err_stack]")
     asmput("    mov rsi, 15")
     asmput("    jmp rt_fail")
@@ -23968,7 +25415,8 @@ a64_emit_wrapper(cg, name, params)
 
 a64_gen_program(cg, prog)
     items = prog[1]
-    tops = mklist(8192)
+    merge_asmput_items(cg, items)
+    tops = mklist(64)
     i = 0
     loop i < lcount(items)
         it = lget(items, i)
@@ -31885,6 +33333,11 @@ a64_faultbody(msg, n)
 // eight. The store doubles when it's full, so there's no fixed capacity to run
 // out of. `cap` is only the starting size, to save a few doublings when the
 // size is known.
+//
+// Every byte of the store past the length is zero: bytes() and bgrow hand out
+// zeros, bput writes at the length and moves it, bset is only used below it,
+// and the one thing that shortens a buffer (data_undo) zeroes what it takes
+// back. emit_data counts on that to store only the non-zero bytes of a value.
 mkbuf(cap)
     if cap < 64
         cap = 64
@@ -31928,9 +33381,15 @@ bset(b, i, v)
     d[i] = v & 255
 
 // The buffer's bytes as a region of blen(b) elements, which is what gets
-// written to disk. The store itself is usually longer (its capacity).
+// written to disk. The store itself is usually longer (its capacity), and when
+// it's exactly full it's handed over as it is instead of copied: a linked
+// image is megabytes. An append to a full store moves the buffer to a new one
+// (bgrow), so only a bset after the take would show through, and neither
+// caller patches a buffer it has taken.
 btake(b)
     d = b[1]
+    if len(d) == b[0]
+        return d
     return copy(d, 0, b[0])
 
 bputn(b, val, n)
@@ -32045,14 +33504,22 @@ range_starts(s, a, b, pfx)
     return true
 
 // The two halves of a trim, as bounds: the first non-space at or after a, and
-// one past the last non-space before b.
+// one past the last non-space before b. The assembler asks one or the other
+// several times for every operand, so the test for a space or a tab is written
+// out here instead of being a call to is_space for each character.
 skip_space(s, a, b)
-    loop a < b && is_space(s[a])
+    loop a < b
+        c = s[a]
+        if c != 32 && c != 9
+            return a
         a = a + 1
     return a
 
 back_space(s, a, b)
-    loop b > a && is_space(s[b - 1])
+    loop b > a
+        c = s[b - 1]
+        if c != 32 && c != 9
+            return b
         b = b - 1
     return b
 
@@ -32314,14 +33781,25 @@ reg_find_r(A, s, a, b)
     return 0
 
 // djb2 over the label's characters, masked to 31 bits every step so it can't
-// overflow. The caller folds it into the label table with that table's mask.
+// overflow, and then mixed. djb2 is h*33 + c, so two labels that differ in
+// their last character land in neighbouring slots, and a compiler numbers its
+// labels: .L24357, .L24358 and the forty thousand after them made runs of
+// taken slots that a linear probe walked end to end, comparing the name at
+// every step. One multiply by an odd constant sends neighbouring hashes far
+// apart (the product stays under 2^47), and the table is indexed by the bits
+// above the lowest eight (label_slot).
 lhash(name)
     h = 5381
     i = 0
-    loop i < len(name)
+    n = len(name)
+    loop i < n
         h = ((h << 5) + h + name[i]) & 2147483647
         i = i + 1
-    return h
+    return h * 40503
+
+// Where a hash starts its probe in a table with this mask.
+label_slot(h, mask)
+    return (h >> 8) & mask
 
 new_asm()
     // A[16] is set when a line can't be assembled or a symbol can't be
@@ -32332,12 +33810,13 @@ new_asm()
     // this pass found out of range, which the next pass relaxes. AArch64
     // conditional branches reach +/-1 MB and word.w's own text is bigger than
     // that, so some of them can't be one instruction (see a64_branch).
-    A = text(21)
-    // The section buffers for .text, .rodata and .data. They start at 64 KB
-    // and double as they fill. .bss has no bytes, so A[3] is only its size.
-    A[0] = mkbuf(65536)
-    A[1] = mkbuf(65536)
-    A[2] = mkbuf(65536)
+    A = text(22)
+    // The section buffers for .text, .rodata and .data. They start small and
+    // double as they fill (a hello world's .text is 11 KB, and a buffer is
+    // zeroed when it's made). .bss has no bytes, so A[3] is only its size.
+    A[0] = mkbuf(16384)
+    A[1] = mkbuf(4096)
+    A[2] = mkbuf(1024)
     A[3] = 0
     // The label (A[4]) and relocation (A[5]) lists start small and double
     // (ladd_grow). Pre-reserving them used to cost 3.8 MB of zeros on every
@@ -32356,17 +33835,20 @@ new_asm()
     // and do_line sets the index back to 0 at every line. Allocating operands
     // from the arena used to cost 22 MB of a 78 MB compile. A[14] is the
     // operand list, reused the same way (only encode calls split_ops, once per
-    // instruction). A[15] interns mnemonics.
+    // instruction). A[15] interns mnemonics and A[21] counts them (mnem_intern).
     A[12] = mklist(8)
     A[13] = 0
     A[14] = mklist(4)
-    A[15] = {}
+    A[15] = text(1024)
+    A[21] = 0
     A[16] = 0
     // A[10]: the label hash, an open-addressing table from a label's name to
-    // its entry. It starts at 65,536 slots and def_label doubles it before
-    // it's 70% full. (At a fixed size it used to hang `word build` once it
-    // filled, on a program of about 16,600 functions.)
-    A[10] = text(65536)
+    // its entry. It starts at 2,048 slots, enough for the runtime's own
+    // labels, and def_label doubles it before it's 70% full. (At a fixed size
+    // it used to hang `word build` once it filled, on a program of about
+    // 16,600 functions.) Doubling hashes nothing again: each entry carries its
+    // hash.
+    A[10] = text(2048)
     // A[11]: 1 when the output is a Windows PE, 0 otherwise (assemble_link_1
     // sets it). A `syscall` then assembles to `call w_syscall`, the Windows OS
     // shim. The compiler's runtime already calls the shim (emit_syscall), so
@@ -32405,10 +33887,14 @@ def_label(A, name)
         err("wasm: label defined twice: " . name)
         A[16] = 1
         return 0
-    e = text(3)
+    // e[3] is the name's hash, so a probe that lands on another label is
+    // turned away by one integer compare instead of a compare of the two
+    // names, and growing the table hashes nothing again.
+    e = text(4)
     e[0] = name
     e[1] = A[6]
     e[2] = cur_off(A)
+    e[3] = lhash(name)
     A[4] = ladd_grow(A[4], e)
     ht = A[10]
     if lcount(A[4]) * 10 > len(ht) * 7
@@ -32426,7 +33912,7 @@ def_label(A, name)
 // bound guarantees. The size is a power of two, so a mask folds the hash.
 label_put(ht, e)
     mask = len(ht) - 1
-    slot = lhash(e[0]) & mask
+    slot = label_slot(e[3], mask)
     loop ht[slot] != 0
         slot = (slot + 1) & mask
     ht[slot] = e
@@ -32434,14 +33920,16 @@ label_put(ht, e)
 find_label(A, name)
     ht = A[10]
     mask = len(ht) - 1
-    slot = lhash(name) & mask
+    h = lhash(name)
+    slot = label_slot(h, mask)
     tries = 0
     loop tries < len(ht)
         e = ht[slot]
-        if e == 0
+        if kind(e) == "number"
             return 0
-        if e[0] == name
-            return e
+        if e[3] == h
+            if e[0] == name
+                return e
         slot = (slot + 1) & mask
         tries = tries + 1
     return 0
@@ -32759,29 +34247,35 @@ parse_operand(A, s, a, b)
     b = back_space(s, a, b)
     if b <= a
         return mk_bad(A, "empty operand")
+    // What the operand starts with decides most of what it can be, so the
+    // tests below that can't succeed aren't made: a size starts with b, w, d
+    // or q, and every register name starts with a lower-case letter.
+    c0 = s[a]
     size = 0
-    if range_starts(s, a, b, "byte ptr")
-        size = 1
-        a = skip_space(s, a + 8, b)
-    else if range_starts(s, a, b, "word ptr")
-        size = 2
-        a = skip_space(s, a + 8, b)
-    else if range_starts(s, a, b, "dword ptr")
-        size = 4
-        a = skip_space(s, a + 9, b)
-    else if range_starts(s, a, b, "qword ptr")
-        size = 8
-        a = skip_space(s, a + 9, b)
+    if c0 == 98 || c0 == 119 || c0 == 100 || c0 == 113
+        if range_starts(s, a, b, "byte ptr")
+            size = 1
+            a = skip_space(s, a + 8, b)
+        else if range_starts(s, a, b, "word ptr")
+            size = 2
+            a = skip_space(s, a + 8, b)
+        else if range_starts(s, a, b, "dword ptr")
+            size = 4
+            a = skip_space(s, a + 9, b)
+        else if range_starts(s, a, b, "qword ptr")
+            size = 8
+            a = skip_space(s, a + 9, b)
     if b > a && s[a] == 91
         return parse_mem(A, s, a, b, size)
     if size != 0
         return mk_bad(A, "a size (byte, word, dword or qword ptr) goes on a memory operand")
-    r = reg_find_r(A, s, a, b)
-    if r != 0
-        return mk_reg(A, r[1], r[2])
+    if c0 >= 97 && c0 <= 122
+        r = reg_find_r(A, s, a, b)
+        if r != 0
+            return mk_reg(A, r[1], r[2])
     // An immediate. num_parse takes the whole operand as a number or refuses
     // it.
-    if s[a] == 45 || is_digit(s[a])
+    if c0 == 45 || (c0 >= 48 && c0 <= 57)
         o = op_slot(A)
         o[0] = 1
         k = num_parse(s, a, b, o)
@@ -33403,6 +34897,14 @@ encode(A, mnr, lin, oa, ob)
                     emit4le(buf, b[2])
                     emit4le(buf, b[3])
                     return 0
+            if a[2] == 4
+                // mov r32, imm32 is B8+r id, the form `as` picks: a byte
+                // shorter than C7 /0, and it's how the code generator loads
+                // every small constant (lit_mov).
+                emit_rex(buf, 0, 0, 0, ext(a[1]))
+                bput(buf, 184 + (a[1] & 7))
+                bputn(buf, b[1], 4)
+                return 0
             emit_rex(buf, reg_w(a), 0, 0, ext(a[1]))
             bput(buf, 199)
             bput(buf, modrm(3, 0, a[1] & 7))
@@ -33632,6 +35134,26 @@ encode(A, mnr, lin, oa, ob)
     // 64-bit mode, so `push eax` is refused (it used to assemble as `push rax`).
     if mn == "push" || mn == "pop"
         r = lget(ops, 0)
+        // push also takes a qword in memory (FF /6) and an immediate, an imm8
+        // (6A) or an imm32 (68), which the CPU sign-extends to 64 bits. That's
+        // how a call's argument goes from its slot, or from the instruction,
+        // straight onto the stack.
+        if mn == "push"
+            if mem_of(r, 8)
+                emit_rex(buf, 0, 0, mem_rexx(r), mem_rexb(r))
+                bput(buf, 255)
+                emit_mem(A, buf, 6, r)
+                return 0
+            if op_kind(r) == 1
+                if !imm_fits(r, 5)
+                    return enc_wide(A, mn, lin, oa, ob)
+                if sign8(r[1])
+                    bput(buf, 106)
+                    bput(buf, r[1] & 255)
+                    return 0
+                bput(buf, 104)
+                bputn(buf, r[1], 4)
+                return 0
         if op_kind(r) != 0 || (r[2] != 8 && r[2] != 2)
             return enc_form(A, mn, lin, oa, ob)
         pfx16w(buf, r[2])
@@ -34077,78 +35599,129 @@ emit_ascii(A, buf, s, a, b, zero)
     b = back_space(s, a, b)
     if b - a < 2 || s[a] != 34 || s[b - 1] != 34
         return dir_refuse(A, "a string directive takes one quoted string", s, a, b)
-    // Checked before anything is written, so a refused line leaves no bytes.
+    // One walk, writing as it checks. A refused line leaves no bytes, because
+    // data_undo takes back what the walk had written. The bytes are never more
+    // than the characters between the quotes (an escape is two characters for
+    // one byte) and the NUL, so the store is grown once and filled by index.
+    n0 = buf[0]
+    e = b - 1
+    bgrow(buf, n0 + (e - a))
+    d = buf[1]
+    n = n0
     i = a + 1
-    loop i < b - 1
+    loop i < e
         c = s[i]
         if c == 34
+            data_undo(buf, n0, n)
             return dir_refuse(A, "a string directive takes one quoted string", s, a, b)
         if c == 92
-            if i + 1 >= b - 1
+            if i + 1 >= e
+                data_undo(buf, n0, n)
                 return dir_refuse(A, "a string ends in a lone backslash", s, a, b)
-            n = s[i + 1]
-            if n != 110 && n != 116 && n != 114 && n != 48 && n != 92 && n != 34 && n != 39
+            x = s[i + 1]
+            if x != 110 && x != 116 && x != 114 && x != 48 && x != 92 && x != 34 && x != 39
+                data_undo(buf, n0, n)
                 return dir_refuse(A, "unknown escape in a string", s, a, b)
-            if n == 48 && i + 2 < b - 1 && is_digit(s[i + 2])
+            if x == 48 && i + 2 < e && is_digit(s[i + 2])
+                data_undo(buf, n0, n)
                 return dir_refuse(A, "unknown escape in a string", s, a, b)
             i = i + 2
-        else
-            i = i + 1
-    i = a + 1
-    loop i < b - 1
-        c = s[i]
-        if c == 92
-            n = s[i + 1]
-            i = i + 2
-            if n == 110
-                bput(buf, 10)
-            else if n == 116
-                bput(buf, 9)
-            else if n == 114
-                bput(buf, 13)
-            else if n == 48
-                bput(buf, 0)
+            if x == 110
+                d[n] = 10
+            else if x == 116
+                d[n] = 9
+            else if x == 114
+                d[n] = 13
+            else if x == 48
+                d[n] = 0
             else
-                bput(buf, n)
+                d[n] = x
         else
-            bput(buf, c)
+            d[n] = c
             i = i + 1
+        n = n + 1
     if zero
-        bput(buf, 0)
+        d[n] = 0
+        n = n + 1
+    buf[0] = n
+
+// Take back the bytes a refused data line wrote at d[n0..n): they go back to
+// zero, which is what every byte past a buffer's length is (mkbuf), and the
+// length goes back to n0.
+data_undo(buf, n0, n)
+    d = buf[1]
+    i = n0
+    loop i < n
+        d[i] = 0
+        i = i + 1
+    buf[0] = n0
 
 // The comma-separated values of a data directive, read in place. The literal
 // pool is thousands of `.quad` lines, one value per character of every string
 // literal in the program, and slicing each value out used to be by far the
 // assembler's largest single cost. Each value has to be a number or an .equ
-// name that fits the width, or the line is refused before any of it is
-// written. That covers `.byte 300` and `.quad label` (there are no
+// name that fits the width, or the line is refused and none of it is kept
+// (data_undo). That covers `.byte 300` and `.quad label` (there are no
 // relocations in data).
+//
+// Nearly every value is a short run of decimal digits, so that shape is read
+// right here: up to nine digits is under 2^30, which the width test below
+// settles without the two halves num_parse works in, and its bytes are stored
+// by index. Only the low bytes that aren't zero are written, because every
+// byte past a buffer's length already is (mkbuf). Anything else (a sign, hex,
+// a longer number, a name when the file defines .equ constants) takes the
+// general path, which is what every value used to take, twice.
 emit_data(A, buf, s, a, b, sz)
     k = op_slot(A)
-    pass = 0
-    loop pass < 2
-        start = a
-        i = a
-        loop i <= b
-            if i == b || s[i] == 44
-                va = skip_space(s, start, i)
-                vb = back_space(s, va, i)
-                v = find_equ_r(A, s, va, vb)
-                if v == 0
+    n0 = buf[0]
+    plain = lcount(A[8]) == 0
+    start = a
+    i = a
+    loop i <= b
+        if i == b || s[i] == 44
+            va = skip_space(s, start, i)
+            vb = back_space(s, va, i)
+            v = 0 - 1
+            if plain && vb > va && vb - va <= 9
+                v = 0
+                j = va
+                loop j < vb
+                    c = s[j]
+                    if c < 48 || c > 57
+                        v = 0 - 1
+                        break
+                    v = v * 10 + (c - 48)
+                    j = j + 1
+            if v >= 0 && (sz >= 4 || v < 256 || (sz == 2 && v < 65536))
+                n = buf[0]
+                d = buf[1]
+                if n + sz > len(d)
+                    bgrow(buf, n + sz)
+                    d = buf[1]
+                d[n] = v & 255
+                if v > 255
+                    d[n + 1] = (v >> 8) & 255
+                    if v > 65535
+                        d[n + 2] = (v >> 16) & 255
+                        d[n + 3] = (v >> 24) & 255
+                buf[0] = n + sz
+            else
+                e = find_equ_r(A, s, va, vb)
+                if e == 0
                     if num_parse(s, va, vb, k) != 1
+                        data_undo(buf, n0, buf[0])
                         return dir_refuse(A, "a data value is a number", s, va, vb)
-                    v = k
-                if !imm_fits(v, sz)
+                    e = k
+                if !imm_fits(e, sz)
+                    data_undo(buf, n0, buf[0])
                     return dir_refuse(A, "the value does not fit", s, va, vb)
-                if pass == 1
-                    if sz == 8
-                        emit4le(buf, v[2])
-                        emit4le(buf, v[3])
-                    else
-                        bputn(buf, v[1], sz)
-                start = i + 1
-            i = i + 1
-        pass = pass + 1
+                if sz == 8
+                    emit4le(buf, e[2])
+                    emit4le(buf, e[3])
+                else
+                    bputn(buf, e[1], sz)
+            start = i + 1
+        i = i + 1
 
 align16(n)
     loop (n & 15) != 0
@@ -34298,27 +35871,31 @@ first_word_comma_r(s, a, b)
 // [text, jcc, setcc, unary, shift, alu, min_ops, max_ops, sse]. The codes are
 // worked out once per distinct mnemonic, so encode reads a field where it used
 // to walk chains of compares on every line, and the pairs alu_code and
-// unary_code answer are only built once. The lookup key is a copy of the line's
-// mnemonic, and it goes back to the arena once the record is found: nothing
-// else is allocated between mark() and reset(), and the record that's returned
-// was allocated before the mark.
+// unary_code answer are only built once.
+//
+// The records sit in an open-addressing table of their own (A[15], 1024
+// slots, with the register table's hash), found by comparing the line's own
+// characters with each record's text, so a lookup copies nothing. (It used to
+// copy the mnemonic out of the line to ask a map for it, twice over: once for
+// has() and once for the read.) A[21] counts the records. A program has a
+// hundred or so distinct mnemonics, but a hand-written file can hold any
+// number of things that aren't one, and each of those is a record too (encode
+// refuses it by name), so past 512 a new one is simply not kept: the table
+// never fills, and a probe always ends at an empty slot.
 mnem_intern(A, s, a, b)
     i = a
-    loop i < b && !is_space(s[i])
+    loop i < b
+        c = s[i]
+        if c == 32 || c == 9
+            break
         i = i + 1
     tbl = A[15]
-    // A missing key reads as none, and `none != 0` is true, so the miss test
-    // is has() instead of a compare with 0. has() is also a spelling the
-    // bootstrap seed can compile: the seed (bootstrap/codegen.py) refuses null
-    // and none, and compiler/word.w uses neither.
-    mk = mark()
-    k = copy(s, a, i)
-    if has(tbl, k)
-        r = tbl[k]
-        reset(mk)
-        return r
-    reset(mk)
-    m = 0
+    h = reg_hash_r(s, a, i)
+    loop tbl[h] != 0
+        m = tbl[h]
+        if range_eq(s, a, i, m[0])
+            return m
+        h = (h + 1) & 1023
     t = copy(s, a, i)
     m = text(9)
     m[0] = t
@@ -34330,7 +35907,9 @@ mnem_intern(A, s, a, b)
     m[6] = min_ops(m, A[17])
     m[7] = max_ops(m, A[17])
     m[8] = sse_mnem(t)
-    tbl[t] = m
+    if A[21] < 512
+        tbl[h] = m
+        A[21] = A[21] + 1
     return m
 
 // 1 for a mnemonic encode_sse handles, and 0 for every other. encode asks the
@@ -34434,7 +36013,7 @@ a64_min_ops(t)
         return 2
     return 0
 
-do_line(A, s, a, b)
+do_line(A, s, a, b, colon)
     // Every operand this line makes comes from the pool, so setting the index
     // back to 0 frees them all.
     A[13] = 0
@@ -34443,16 +36022,20 @@ do_line(A, s, a, b)
     if b <= a
         return 0
     // strip leading label(s): name: ...
-    loop true
-        ci = indexof_r(s, 58, a, b)
-        if ci < 0
-            break
+    // `colon` is where assemble saw the line's first ':' outside a string, or
+    // -1, so a line with no label (most of them) isn't searched for one. A ':'
+    // inside a string comes after a quote, and what stands before a label's
+    // colon can't hold a quote (is_label_r), so leaving those out changes
+    // nothing. Whatever follows a label is searched as it always was.
+    ci = colon
+    loop ci >= 0
         if !is_label_r(s, a, ci)
             break
         def_label(A, sub(s, a, back_space(s, a, ci)))
         a = skip_space(s, ci + 1, b)
         if a >= b
             return 0
+        ci = indexof_r(s, 58, a, b)
     if s[a] == 46
         directive(A, s, a, b)
         return 0
@@ -34502,54 +36085,79 @@ is_label_r(s, a, b)
 // Trim the line's bounds and hand them to do_line. The line is never copied
 // out of src: this and do_line work in indices. Three copies per line used to
 // be the assembler's largest source of garbage.
-asm_line(A, src, a, b)
-    loop a < b && is_space(src[a])
-        a = a + 1
-    loop b > a && is_space(src[b - 1])
-        b = b - 1
+asm_line(A, src, a, b, colon)
+    a = skip_space(src, a, b)
+    b = back_space(src, a, b)
     if b > a
-        do_line(A, src, a, b)
+        do_line(A, src, a, b, colon)
 
 // This loop runs once per character of the assembly, about 10 million times
 // for word.w's x86-64 build, so what it does per character is the whole cost.
-// It reads each character once and decides the three things the assembler
+// It reads each character once and decides the four things the assembler
 // needs to know about it: is it a line break, does it open or close a string,
-// and does it start a comment. (Finding the comment used to be a second walk
-// of the same bytes, inside the per-line function.)
+// does it start a comment, and is it the line's first ':' (which is where a
+// label would end, so do_line needn't look for one). (Finding the comment used
+// to be a second walk of the same bytes, inside the per-line function, and
+// finding the colon a third.)
+//
+// Every character that matters here is ':' (58) or below it, except the
+// backslash, so a letter, a bracket or an underscore, which is most of the
+// text, costs one compare and a second for the backslash. Inside a string a
+// backslash takes the character after it with it, so an escaped quote doesn't
+// close the string. (It used to, and a '#' later on that line then cut the
+// line short as a comment.) A line break still ends the line whatever comes
+// before it.
 assemble(A, src)
     A[6] = 0                 // each file starts in .text, as `as` assumes
     n = len(src)
+    a64 = A[17]
     start = 0
     hash = 0 - 1            // where this line's comment starts, or -1
+    colon = 0 - 1           // the first ':' before that and outside a string, or -1
     q = 0                   // inside a string literal
     i = 0
     // Break on \n and \r, so a CRLF file gives a harmless empty line between
     // lines instead of a trailing \r that breaks directives.
     loop i < n
         c = src[i]
-        if c == 10 || c == 13
-            if hash < 0
-                asm_line(A, src, start, i)
-            else
-                asm_line(A, src, start, hash)
-            start = i + 1
-            hash = 0 - 1
-            q = 0
-        else if c == 34
-            q = 1 - q
-        else if c == 35 && q == 0 && hash < 0 && A[17] == 0
-            hash = i
-        else if c == 47 && q == 0 && hash < 0 && A[17] == 1 && i + 1 < n
-            // AArch64 writes an immediate as `#8`, so `#` can't also open a
-            // comment. That's why GNU `as` uses `//` on this target and `#` on
-            // x86-64, and the scan follows the same rule.
-            if src[i + 1] == 47
-                hash = i
-        i = i + 1
+        if c == 32
+            // the commonest character at or below ':', and never one of them
+            i = i + 1
+        else if c <= 58
+            if c == 10 || c == 13
+                if hash < 0
+                    asm_line(A, src, start, i, colon)
+                else
+                    asm_line(A, src, start, hash, colon)
+                start = i + 1
+                hash = 0 - 1
+                colon = 0 - 1
+                q = 0
+            else if c == 34
+                q = 1 - q
+            else if q == 0 && hash < 0
+                if c == 58
+                    if colon < 0
+                        colon = i
+                else if c == 35
+                    if a64 == 0
+                        hash = i
+                else if c == 47 && a64 == 1 && i + 1 < n
+                    // AArch64 writes an immediate as `#8`, so `#` can't also open
+                    // a comment. That's why GNU `as` uses `//` on this target and
+                    // `#` on x86-64, and the scan follows the same rule.
+                    if src[i + 1] == 47
+                        hash = i
+            i = i + 1
+        else
+            if c == 92 && q == 1 && i + 1 < n
+                if src[i + 1] != 10 && src[i + 1] != 13
+                    i = i + 1
+            i = i + 1
     if hash < 0
-        asm_line(A, src, start, n)
+        asm_line(A, src, start, n, colon)
     else
-        asm_line(A, src, start, hash)
+        asm_line(A, src, start, hash, colon)
 
 sym_vaddr(A, name, base, tstart, rstart, dstart, bvaddr)
     e = find_label(A, name)
@@ -34640,7 +36248,7 @@ link(A)
     bvaddr = base + align16(endfile)
     entry = link_reloc(A, base, tstart, rstart, dstart, bvaddr)
 
-    out_buf = mkbuf(endfile + 64)
+    out_buf = mkbuf(tstart)
     // ELF header (64 bytes)
     bput(out_buf, 127)
     bput(out_buf, 69)
@@ -34674,14 +36282,13 @@ link(A)
     emit_phdr(out_buf, 6, dstart, base + dstart, dlen, (bvaddr + A[3]) - (base + dstart))
     // and the one that loads nothing and says the stack isn't executable
     emit_phdr_gnustack(out_buf)
-    // pad to tstart, then text; pad to rstart, then rodata; pad to dstart, then data
+    // The headers padded to tstart, the text padded to rstart, and the rodata
+    // padded to dstart with the data after it, joined end to end.
     pad_to(out_buf, tstart)
-    copy_bytes(out_buf, A[0], tlen)
-    pad_to(out_buf, rstart)
-    copy_bytes(out_buf, A[1], rlen)
-    pad_to(out_buf, dstart)
-    copy_bytes(out_buf, A[2], dlen)
-    return out_buf
+    pad_to(A[0], rstart - tstart)
+    pad_to(A[1], dstart - rstart)
+    copy_bytes(A[1], A[2], dlen)
+    return link_image(out_buf, A[0], A[1])
 
 // ============================================================================
 // Mach-O writer (macOS on ARM). The layout is transcribed from
@@ -35019,7 +36626,7 @@ link_macho(A)
     cd_len = cdhdr + idlen + npages * 32
     sig_len = 20 + cd_len
     sig_pad = alignup(sig_len, 16)
-    out_buf = mkbuf(lstart + sig_pad + 64)
+    out_buf = mkbuf(tstart)
     // mach_header_64: MH_MAGIC_64, CPU_TYPE_ARM64, subtype ALL, MH_EXECUTE,
     // and the flags MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE. The image
     // lives up to each of them: dyld does map it, and PIE isn't optional on
@@ -35056,16 +36663,23 @@ link_macho(A)
     bputn(out_buf, 16, 4)
     bputn(out_buf, lstart, 4)
     bputn(out_buf, sig_pad, 4)
+    // The headers, the text and the rest, each padded to where the next
+    // starts, joined end to end (link_image). The last of them also carries
+    // zeros for the signature that's about to be appended, so appending it
+    // doesn't move the image, and the buffer's length is set back to where
+    // the signature starts.
     pad_to(out_buf, tstart)
-    copy_bytes(out_buf, A[0], tlen)
-    pad_to(out_buf, rstart)
-    copy_bytes(out_buf, A[1], rlen)
-    pad_to(out_buf, dstart)
-    copy_bytes(out_buf, A[2], dlen)
-    pad_to(out_buf, lstart)
+    pad_to(A[0], rstart - tstart)
+    pad_to(A[1], dstart - rstart)
+    copy_bytes(A[1], A[2], dlen)
+    pad_to(A[1], lstart - rstart + sig_pad + 64)
+    out_buf = link_image(out_buf, A[0], A[1])
+    out_buf[0] = lstart
     // Everything up to here is what the signature covers: codeLimit stops
-    // where the signature starts, because it can't cover itself.
-    img = btake(out_buf)
+    // where the signature starts, because it can't cover itself. The pages
+    // are hashed out of the buffer's own store, which nothing below writes
+    // to under lstart.
+    img = out_buf[1]
     bputbe(out_buf, 4208856256, 4)
     bputbe(out_buf, sig_len, 4)
     bputbe(out_buf, 1, 4)
@@ -36822,7 +38436,7 @@ link_pe(A, prodname)
         iat_dir_sz = iat_dir_sz + (lcount(lget(dfuncs, di)) + 1) * 8
         di = di + 1
 
-    out_buf = mkbuf(filesz + 64)
+    out_buf = mkbuf(hdrsz)
     // DOS header (64 bytes), e_lfanew=64
     bput(out_buf, 77)
     bput(out_buf, 90)
@@ -36907,26 +38521,30 @@ link_pe(A, prodname)
     put_sec(out_buf, ".rsrc", rslen, rsrva, alignup(rslen, FA), rsoff, 1073741888)
     put_sec(out_buf, ".reloc", rellen, relrva, alignup(rellen, FA), reloff, 1107296320)
     // ---- section bytes ----
+    // The headers padded to .text, .text padded to .rdata, and everything from
+    // .rdata on built up on the rodata buffer (the import blob, .data, .rsrc
+    // and .reloc, each at its file offset less roff), then joined end to end
+    // (link_image).
     pad_to(out_buf, toff)
-    copy_bytes(out_buf, A[0], tlen)
-    pad_to(out_buf, roff)
-    copy_bytes(out_buf, A[1], rlen)
-    pad_to(out_buf, roff + ioff)
-    copy_bytes(out_buf, imp, implen)
-    pad_to(out_buf, doff)
-    copy_bytes(out_buf, A[2], dlen)
-    pad_to(out_buf, rsoff)
-    copy_bytes(out_buf, rsrc, rslen)
+    pad_to(A[0], roff - toff)
+    rb = A[1]
+    pad_to(rb, ioff)
+    copy_bytes(rb, imp, implen)
+    pad_to(rb, doff - roff)
+    copy_bytes(rb, A[2], dlen)
+    pad_to(rb, rsoff - roff)
+    copy_bytes(rb, rsrc, rslen)
     // .reloc: one block for .text with no entries. Nothing in the image holds
     // an absolute address inside the image (every reference the code makes is
     // rip-relative and every import goes through the IAT), so there's nothing
     // to fix up. The block still has to be here, because without a relocation
     // directory the loader ignores DYNAMIC_BASE and loads the binary at its
     // preferred base every time.
-    pad_to(out_buf, reloff)
-    bputn(out_buf, txtrva, 4)
-    bputn(out_buf, 8, 4)
-    pad_to(out_buf, filesz)
+    pad_to(rb, reloff - roff)
+    bputn(rb, txtrva, 4)
+    bputn(rb, 8, 4)
+    pad_to(rb, filesz - roff)
+    out_buf = link_image(out_buf, A[0], rb)
     pe_checksum(out_buf, filesz)
     return out_buf
 
@@ -37176,21 +38794,28 @@ put_sec(b, name, vsize, rva, rawsz, rawoff, chars)
 // process, but a zero checksum is an old sign of a packed binary, and some
 // antivirus engines treat a wrong one as suspicious. It costs one pass over
 // the file.
+//
+// The words are added up first and the carries folded in afterwards, which
+// gives what folding after every word gives: a fold keeps the sum's remainder
+// mod 65535 and never turns a sum that isn't zero into zero, so either way the
+// answer is that remainder, with 65535 standing for a multiple that isn't
+// zero. The unfolded sum is under 2^16 times half the file's size, far inside
+// the integer range.
 pe_checksum(b, n)
+    d = b[1]
     sum = 0
     i = 0
-    loop i < n
-        w = bget(b, i)
-        if i + 1 < n
-            w = w + bget(b, i + 1) * 256
-        // the four bytes of the CheckSum field itself count as zero
-        if i >= 152 && i < 156
-            w = 0
-        sum = sum + w
-        sum = (sum & 65535) + (sum >> 16)
+    m = n - 1
+    loop i < m
+        sum = sum + d[i] + d[i + 1] * 256
         i = i + 2
-    sum = (sum >> 16) + sum
-    sum = sum & 65535
+    if i < n
+        sum = sum + d[i]
+    // the four bytes of the CheckSum field itself count as zero
+    if n >= 156
+        sum = sum - d[152] - d[153] * 256 - d[154] - d[155] * 256
+    loop sum > 65535
+        sum = (sum & 65535) + (sum >> 16)
     sum = sum + n
     k = 0
     loop k < 4
@@ -37290,15 +38915,75 @@ bset_a64(buf, off, w)
         bset(buf, off + k, (w >> (k * 8)) & 255)
         k = k + 1
 
+// Zero bytes up to offset `target`. The store is grown once and filled by
+// index, where a bput per byte would check the capacity and bump the length
+// every time.
 pad_to(out_buf, target)
-    loop blen(out_buf) < target
-        bput(out_buf, 0)
+    n = out_buf[0]
+    if target <= n
+        return 0
+    bgrow(out_buf, target)
+    d = out_buf[1]
+    loop n < target
+        d[n] = 0
+        n = n + 1
+    out_buf[0] = target
 
+// Append the first n bytes of the buffer `src`. A short run (an import table,
+// a resource block) is stored by index. A long one, a whole section, is three
+// block copies in the runtime instead (what the buffer holds, the bytes
+// added, and zeros for the capacity it had left), where a loop would check
+// bounds on every byte of megabytes. The pieces are named first because a
+// join chain is one allocation only while no later part makes a call
+// (SPEC 14).
 copy_bytes(out_buf, src, n)
-    i = 0
-    loop i < n
-        bput(out_buf, bget(src, i))
-        i = i + 1
+    if n <= 0
+        return 0
+    used = out_buf[0]
+    if n < 4096
+        bgrow(out_buf, used + n)
+        d = out_buf[1]
+        sd = src[1]
+        i = 0
+        loop i < n
+            d[used + i] = sd[i]
+            i = i + 1
+        out_buf[0] = used + n
+        return 0
+    d = out_buf[1]
+    spare = len(d) - used - n
+    if spare < 0
+        spare = 0
+    head = copy(d, 0, used)
+    body = copy(src[1], 0, n)
+    tail = bytes(spare)
+    out_buf[1] = head . body . tail
+    out_buf[0] = used + n
+
+// The first n bytes of a buffer as a region of exactly n bytes: the store
+// itself when it's exactly that long.
+bhead(b, n)
+    d = b[1]
+    if len(d) == n
+        return d
+    return copy(d, 0, n)
+
+// link_image(hb, tb, rb) -> the linked image, as a buffer: the header buffer,
+// the text buffer and the buffer holding everything after the text, end to
+// end. Each linker pads the three so that they meet (pad_to) and adds whatever
+// follows the read-only data onto its buffer, and then the megabytes are
+// moved once, by one join, into a store that's exactly full, which btake hands
+// on without another copy. (The image used to be one buffer that every
+// section was copied into a byte at a time.)
+link_image(hb, tb, rb)
+    h = bhead(hb, hb[0])
+    t = bhead(tb, tb[0])
+    r = bhead(rb, rb[0])
+    img = h . t . r
+    ob = text(2)
+    ob[0] = len(img)
+    ob[1] = img
+    return ob
 
 // ============================================================================
 // The driver. compile_src runs the compiler, and the CLI below hands its
@@ -37317,7 +39002,9 @@ copy_bytes(out_buf, src, n)
 // hands back the assembly as one region. net_flag is 1 when the program uses
 // net or the socket verbs.
 compile_src(src, target, name, map, bundle_ln)
-    st = text(21)
+    st = text(22)
+    // st[21]: lkeyword's second answer (lident)
+    st[21] = text(2)
     indents = text(256)
     st[0] = 0
     st[1] = 1
@@ -37329,8 +39016,8 @@ compile_src(src, target, name, map, bundle_ln)
     st[6] = 0
     st[7] = src
     st[8] = indents
-    st[9] = text(65536)
-    st[10] = text(200000)
+    st[9] = text(256)
+    st[10] = text(1024)
     st[11] = 0
     st[12] = 0
     st[13] = 0
@@ -37356,10 +39043,15 @@ compile_src(src, target, name, map, bundle_ln)
         return 0
     an = text(33)
     an[0] = 0
-    an[1] = mklist(8192)
+    // Every list here grows as it fills (ladd_grow), and so do the lexer's two
+    // buffers above and the code generator's lists below, so each starts small:
+    // reserving for a large program cost a small one more than compiling it
+    // did, since a region is filled when it's made (text(200000) alone was
+    // 1.6 MB written and paged in for a ten-line program).
+    an[1] = mklist(64)
     an[2] = mklist(64)
-    an[3] = mklist(4096)
-    an[4] = mklist(4096)
+    an[3] = mklist(8)
+    an[4] = mklist(8)
     an[5] = name
     an[6] = 0
     an[7] = 0
@@ -37425,7 +39117,26 @@ compile_src(src, target, name, map, bundle_ln)
     if an[0] != 0
         return 0
     items = prog[1]
-    cg = text(65)
+    cg = text(74)
+    // cg[71]: 1 while the function being emitted keeps its line in its frame,
+    // which every function does but the bundled library's (x86-64, line_slot);
+    // cg[72]: the names of the library's functions (lib_fn), or 0 when the
+    // program carries no library; cg[73]: 1 from a prologue that stored the
+    // first statement's line to that statement, which then stores nothing
+    // (emit_frame).
+    cg[71] = 1
+    cg[72] = 0
+    cg[73] = 0
+    // cg[66]: the line of the statement being emitted whose faults go through
+    // r9, or 0; cg[67] and cg[68]: the fault stubs of the function being
+    // emitted, by routine and in order (see fj and lnr_stub); cg[69]: how many
+    // loops enclose the statement being emitted; cg[70]: 1 while a loop's
+    // test is emitted with r9 loaded only ahead of its first pass (lnr_later).
+    cg[66] = 0
+    cg[67] = 0
+    cg[68] = 0
+    cg[69] = 0
+    cg[70] = 0
     // cg[63]: the float locals the function being emitted pinned to xmm8-xmm15
     // (pick_fpins), 0 outside one; cg[64]: the frame offset their callers'
     // values are saved at. The float twins of cg[39] and cg[40].
@@ -37461,22 +39172,22 @@ compile_src(src, target, name, map, bundle_ln)
     cg[53] = 0
     cg[54] = 0
     // cg[55]: the line a call in the statement being generated has to put back
-    // into cur_line, or 0 when nothing after the call can fault.
+    // into cur_line on arm64, or 0 when nothing after the call can fault.
     cg[55] = 0
     // cg[56]: the first line of the bundled net library, as an[22]; its
     // statements store no line (stmt_line_plan).
     cg[56] = an[22]
     cg[2] = 0
     cg[3] = 0
-    cg[4] = mklist(65536)
+    cg[4] = mklist(64)
     // cg[47]: parallel to cg[4], 1 where that literal is a byte blob.
-    cg[47] = mklist(65536)
+    cg[47] = mklist(64)
     cg[5] = 0
     cg[6] = 0
     cg[7] = 0
     cg[8] = 0
-    cg[9] = mklist(4096)
-    cg[10] = mklist(4096)
+    cg[9] = mklist(8)
+    cg[10] = mklist(8)
     cg[11] = an[7]
     // cg[12] is the Windows flag, cg[41] the instruction set. Target 2 (Linux
     // arm64) is a Linux target with a different encoder, so it sets the second
@@ -37557,12 +39268,18 @@ compile_src(src, target, name, map, bundle_ln)
     if an[6] == 1
         cg[14] = 1
     fnames = cg[1]
+    libnames = 0
+    if cg[56] > 0
+        libnames = {}
     i = 0
     loop i < lcount(items)
         it = lget(items, i)
         if it[0] == 2
             fnames[it[1]] = 1
+            if cg[56] > 0 && node_ln(it) >= cg[56]
+                libnames[it[1]] = 1
         i = i + 1
+    cg[72] = libnames
     if cg[41] == 1
         a64_gen_program(cg, prog)
         if cg[43] != 0
@@ -37968,7 +39685,7 @@ selfbytes()
 // builds of the same source differ, and `word verify` would stop holding. So a
 // build from an untagged commit reports the version it was branched from.
 word_version()
-    return "1.0.0"
+    return "1.0.1"
 
 
 // do_version() -> what this binary is, and whether it's in step with the
@@ -38238,19 +39955,47 @@ ident_ch(c)
         return true
     return false
 
-// Does `src` call `verb`: the whole identifier, then `(`, with only spaces or
-// tabs between? A name with the verb inside it (`forget(`) doesn't count, and
-// neither does one in a comment or a string: word.w mentions `get()` in its
-// comments, and taking those for calls made the compiler try to bundle the
-// net library into itself. `x.get(` does count, because `.` is the join
-// operator and what follows it is a call.
-calls_verb(src, verb)
+// Which of the verbs in `vs` does `src` call? A call is the whole identifier,
+// then `(`, with only spaces or tabs between. A name with the verb inside it
+// (`forget(`) doesn't count, and neither does one in a comment or a string:
+// word.w mentions `get()` in its comments, and taking those for calls made the
+// compiler try to bundle the net library into itself. `x.get(` does count,
+// because `.` is the join operator and what follows it is a call.
+//
+// The source is walked once for all the verbs, and the answer is a region
+// with a 1 for each verb that's called. (One walk per verb cost five passes
+// over every source, and each candidate was copied out of the source to be
+// compared.) Every verb starts with d, g, h or p, so any other character
+// outside a comment or a literal is passed with two compares.
+calls_verbs(src, vs)
     n = len(src)
-    m = len(verb)
+    nv = len(vs)
+    hits = text(nv)
     i = 0
     loop i < n
         c = src[i]
-        if c == 47 && i + 1 < n && src[i + 1] == 47
+        if c > 47
+            if c >= 100 && c <= 112
+                if c == 103 || c == 112 || c == 100 || c == 104
+                    k = 0
+                    loop k < nv
+                        verb = vs[k]
+                        m = len(verb)
+                        if hits[k] == 0 && c == verb[0] && i + m <= n
+                            if range_eq(src, i, i + m, verb)
+                                hit = 1
+                                if i > 0
+                                    if ident_ch(src[i - 1])
+                                        hit = 0
+                                if hit == 1
+                                    j = i + m
+                                    loop j < n && (src[j] == 32 || src[j] == 9)
+                                        j = j + 1
+                                    if j < n && src[j] == 40
+                                        hits[k] = 1
+                        k = k + 1
+            i = i + 1
+        else if c == 47 && i + 1 < n && src[i + 1] == 47
             // a line comment runs to the newline
             loop i < n && src[i] != 10
                 i = i + 1
@@ -38269,21 +40014,8 @@ calls_verb(src, verb)
                 i = i + 1
             i = i + 1
         else
-            hit = 0
-            if i + m <= n && c == verb[0]
-                if copy(src, i, i + m) == verb
-                    hit = 1
-            if hit == 1 && i > 0
-                if ident_ch(src[i - 1])
-                    hit = 0
-            if hit == 1
-                j = i + m
-                loop j < n && (src[j] == 32 || src[j] == 9)
-                    j = j + 1
-                if j < n && src[j] == 40
-                    return true
             i = i + 1
-    return false
+    return hits
 
 // Does this program reach the network? A verb it defines itself doesn't
 // count: its own `get` wins (SPEC 12), and it used to carry the whole library
@@ -38295,10 +40027,11 @@ uses_net(src)
     vs[2] = "put"
     vs[3] = "delete"
     vs[4] = "head"
+    hits = calls_verbs(src, vs)
     own = 0
     i = 0
     loop i < 5
-        if calls_verb(src, vs[i])
+        if hits[i] == 1
             if kind(own) == "number"
                 own = own_verbs(src)
             if !has(own, vs[i])
@@ -38437,10 +40170,11 @@ multifile_src(src_path)
 // This runs over the whole library, and `s = s . c` per character would be
 // quadratic under a code generator that doesn't turn it into an append. The
 // bootstrap seed's doesn't, and the seed's output is the first to run this.
+// The text is byte-backed, like the source it's written into (netlib_embed).
 netlib_hex(b)
     n = len(b)
     d = "0123456789abcdef"
-    s = text(n * 2)
+    s = bytes(n * 2)
     i = 0
     loop i < n
         v = b[i]
@@ -38449,23 +40183,37 @@ netlib_hex(b)
         i = i + 1
     return s
 
-// Where `needle` is in `hay`, or -1. It's written out instead of using
-// find(), because the bootstrap seed doesn't implement that builtin and this
-// file has to compile under it.
-netlib_at(hay, needle)
+// A text as a byte-backed region, for joining to a source read from a file.
+netlib_bytes(t)
+    n = len(t)
+    b = bytes(n)
+    i = 0
+    loop i < n
+        b[i] = t[i]
+        i = i + 1
+    return b
+
+// Where `needle` is in `hay` at or after `from`, or -1. It's written out
+// instead of using find(), because the bootstrap seed doesn't implement that
+// builtin and this file has to compile under it. Every build asks this of its
+// whole source (netlib_embed), so the walk only looks for the needle's first
+// character, and compares the rest where it finds one.
+netlib_at(hay, needle, from)
     n = len(needle)
     if n == 0
         return 0 - 1
-    i = 0
-    loop i + n <= len(hay)
-        j = 0
-        loop j < n
-            if hay[i + j] != needle[j]
-                j = n + 1
-            else
+    c0 = needle[0]
+    last = len(hay) - n
+    i = from
+    loop i <= last
+        if hay[i] == c0
+            j = 1
+            loop j < n
+                if hay[i + j] != needle[j]
+                    break
                 j = j + 1
-        if j == n
-            return i
+            if j == n
+                return i
         i = i + 1
     return 0 - 1
 
@@ -38475,7 +40223,7 @@ netlib_at(hay, needle)
 // the marker the region carries (the search only runs over `region` anyway).
 netlib_region_module(region, mod)
     mk = "// >>> NET" . "LIB MODULE " . mod . " >>>"
-    a = netlib_at(region, mk)
+    a = netlib_at(region, mk, 0)
     if a < 0
         return 0
     st = a
@@ -38483,11 +40231,10 @@ netlib_region_module(region, mod)
         st = st + 1
     if st < len(region)
         st = st + 1
-    rest = copy(region, st, len(region))
-    nxt = netlib_at(rest, "// >>> NET" . "LIB")
+    nxt = netlib_at(region, "// >>> NET" . "LIB", st)
     if nxt < 0
-        return rest
-    return copy(rest, 0, nxt)
+        return copy(region, st, len(region))
+    return copy(region, st, nxt)
 
 // The net library is carried as text in the NETLIB region near the end of this
 // file. Whenever word compiles this file (bootstrap, verify, version or a
@@ -38501,11 +40248,16 @@ netlib_region_module(region, mod)
 // The BEGIN and END marker literals are split with `.`, so the whole marker
 // exists only in the region and not in this scanner, the same as the stub
 // marker. netlib_at would otherwise find this function first.
+//
+// The END marker is looked for from the BEGIN marker on and the stub from the
+// region's end, where each has to be anyway: the region is cut out as
+// [BEGIN, END), and the stub's place in what's left is worked out as a place
+// after it.
 netlib_embed(src)
-    rb = netlib_at(src, "// >>> NET" . "LIB BEGIN")
+    rb = netlib_at(src, "// >>> NET" . "LIB BEGIN", 0)
     if rb < 0
         return src
-    re = netlib_at(src, "// <<< NET" . "LIB END <<<")
+    re = netlib_at(src, "// <<< NET" . "LIB END <<<", rb)
     if re < 0
         err("netlib: BEGIN marker without END")
         return 0
@@ -38516,23 +40268,33 @@ netlib_embed(src)
         reend = reend + 1
     region = copy(src, rb, re)
     stubmark = "    // WORD_NETLIB" . "_BLOBS"
-    stub = netlib_at(src, stubmark)
+    stub = netlib_at(src, stubmark, reend)
     if stub < 0
         err("netlib: no blob stub to fill")
         return 0
+    // Every piece of the new source is byte-backed, as the source read from
+    // the file is, so the join below is too. A join with one word-backed piece
+    // is word-backed (SPEC 3.4), and this file's source then took eight bytes
+    // a character from here to the end of the build, and its hex as much again.
     mods = netlib_modules()
-    body = ""
+    body = bytes(0)
     i = 0
     loop i < len(mods)
         mt = netlib_region_module(region, mods[i])
         if kind(mt) == "number"
             err("netlib: module missing from the region: " . mods[i])
             return 0
-        body = body . "    if mod == \"" . mods[i] . "\"\n        return bytes(\"" . netlib_hex(mt) . "\")\n"
+        pre = netlib_bytes("    if mod == \"" . mods[i] . "\"\n        return bytes(\"")
+        hx = netlib_hex(mt)
+        post = netlib_bytes("\")\n")
+        body = body . pre . hx . post
         i = i + 1
-    without = copy(src, 0, rb) . copy(src, reend, len(src))
-    stub2 = stub - (reend - rb)
-    return copy(without, 0, stub2) . body . copy(without, stub2, len(without))
+    // The source without the region, with the blobs written in just above the
+    // stub's marker: four pieces, named first so the join is one allocation.
+    head = copy(src, 0, rb)
+    mid = copy(src, reend, stub)
+    tail = copy(src, stub, len(src))
+    return head . mid . body . tail
 
 // Append the net library to a program that reaches the network, recording
 // each module in the line map so a diagnostic inside one gives the module and
@@ -38866,7 +40628,9 @@ fmt_grow(a, n)
 // st[15] and st[16] are then the line, column and message. It sets the lexer
 // up the way compile_src does, for word format and own_verbs.
 lex_of(src)
-    st = text(21)
+    st = text(22)
+    // st[21]: lkeyword's second answer (lident)
+    st[21] = text(2)
     indents = text(256)
     st[0] = 0
     st[1] = 1
@@ -38878,8 +40642,8 @@ lex_of(src)
     st[6] = 0
     st[7] = src
     st[8] = indents
-    st[9] = text(65536)
-    st[10] = text(200000)
+    st[9] = text(256)
+    st[10] = text(1024)
     st[11] = 0
     st[12] = 0
     st[13] = 0
@@ -41776,16 +43540,30 @@ x509_check_sig(child, parent)
 // checked too. A subject match alone proves nothing, since anyone can mint a
 // certificate carrying a root's name, and for a self-signed root a signature
 // that verifies under the stored key is the proof that the keys agree.
+//
+// An anchor that issues a certificate on the path is held to keyCertSign the
+// way x509_may_issue holds every other issuer: if it has a keyUsage, that
+// keyUsage has to allow signing certificates (SPEC 12.2 rule 5). openssl and Go
+// refuse the anchor that leaves it out, and so does this. The one anchor that
+// issues nothing is the stored certificate itself, byte for byte, sent as the
+// leaf (the second shape at depth 0), and neither of them asks it for
+// keyCertSign. A different certificate that only carries the anchor's name and
+// verifies under its key was issued by the anchor, so it's held to keyCertSign
+// like any other.
 x509_anchored(c, roots, t, d)
     i = 0
     loop i < len(roots)
         r = roots[i]
+        signs = r[19] < 0 || (r[19] & 4) != 0
         if x509_bytes_eq(c[0], c[6], c[7], r[0], r[8], r[9]) == 1
-            if r[15] == 1 && t >= r[10] && t <= r[11] && (r[16] < 0 || r[16] >= d)
+            if r[15] == 1 && signs && t >= r[10] && t <= r[11] && (r[16] < 0 || r[16] >= d)
                 if x509_check_sig(c, r) == 1
                     return 1
         if x509_bytes_eq(c[0], c[8], c[9], r[0], r[8], r[9]) == 1
-            if r[15] == 1 && t >= r[10] && t <= r[11] && (r[16] < 0 || r[16] >= d - 1)
+            ku = signs
+            if d == 0 && !signs
+                ku = x509_bytes_eq(c[0], 0, len(c[0]), r[0], 0, len(r[0])) == 1
+            if r[15] == 1 && ku && t >= r[10] && t <= r[11] && (r[16] < 0 || r[16] >= d - 1)
                 if x509_check_sig(c, r) == 1
                     return 1
         i = i + 1

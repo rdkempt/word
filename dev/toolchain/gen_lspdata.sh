@@ -56,10 +56,14 @@ awk '
 ' "$src" > "$tmp/modfuncs"
 
 # The four singletons are reserved words in the lexer (token 51), not names.
+# lkeyword compares a name with each reserved word (range_eq) and returns its
+# token, so a word is a singleton when the `return` after its compare is 51.
 awk '
-  /emit\(st, 51,/ { match($0, /text == "[a-z]+"/) }
-  /else if text == "[a-z]+"$/ { match($0, /"[a-z]+"/); cand = substr($0, RSTART+1, RLENGTH-2); next }
-  /emit\(st, 51, [0-9]/ { if (cand != "") print cand; cand = "" }
+  /^lkeyword\(src, a, n, k\)/ { on = 1; next }
+  on && /^    return 0$/       { on = 0 }
+  on && /range_eq\(src, a, a \+ n, "[a-z]+"\)/ { match($0, /"[a-z]+"/); cand = substr($0, RSTART+1, RLENGTH-2); next }
+  on && /return 51$/           { if (cand != "") print cand }
+  on && /return [0-9]+$/       { cand = "" }
 ' "$src" | sort -u > "$tmp/singletons"
 
 # kind() answers only these eight names, and comparing it with any other is a

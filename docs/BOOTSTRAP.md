@@ -97,11 +97,13 @@ second point below), and `ci.yml` runs that suite in the same job as `word verif
 Two things to be clear about:
 
 - **`word_A` isn't the committed binary, and isn't meant to be.** It's the same compiler built by a
-  different compiler, so its bytes differ. In 1.0.0 it's about 870 KB smaller than `word`, because
-  the seed is simpler than the compiler it builds (the differences are listed below) and `word_A`
-  doesn't carry the net library, which is about 280 KB of text. What has to match is what `word_A`
-  emits, because a compiler's output depends on the source it reads, not on what compiled the
-  compiler. That's `word_B`, and `word_B` is byte-for-byte the committed binary.
+  different compiler, so its bytes differ. In 1.0.1 it's about 2.5 MB bigger than `word`, though it
+  doesn't carry the net library, which is about 280 KB of text. The seed is simpler than the
+  compiler it builds (the differences are listed below), and one thing it leaves out is what keeps
+  `word` small: the compiler stores the text it carries a byte a character, and the seed spends a
+  word on each (SPEC §14). What has to match is what `word_A` emits, because a compiler's output
+  depends on the source it reads, not on what compiled the compiler. That's `word_B`, and `word_B`
+  is byte-for-byte the committed binary.
 - **Two independent assemblers get used.** By default the seed assembles and links with its own
   Python code, and `--binutils` sends the same assembly text through GNU `as` and `ld` instead. The
   two routes give different `word_A` binaries, and both of them build the same `word_B`. A bug would
@@ -156,15 +158,15 @@ signed-in user can create a directory (`docs/SECURITY.md` §5). `dev/toolchain/t
 the same fetcher for Linux and for Windows and checks that the PE gets a body of the same length as
 the Linux build over HTTP and over HTTPS (a full TLS 1.3 handshake, with the chain verified against
 the `ROOT` store), running the PE under wine, WSL interop or Windows itself. One source builds every
-target, `net` included. The exception is macOS, where in 1.0.0 every `net` verb answers `none`,
+target, `net` included. The exception is macOS, where in 1.0 every `net` verb answers `none`,
 because its OS layer has no socket calls yet (SPEC §15).
 
-**A PE spends about a kilobyte on convention.** In 1.0.0 a hello-world PE is 15,872 bytes: 1,024 of
-headers (five sections push the section table 16 bytes past a 512-byte boundary), 10,752 of `.text`,
+**A PE spends about a kilobyte on convention.** In 1.0.1 a hello-world PE is 16,384 bytes: 1,024 of
+headers (five sections push the section table 16 bytes past a 512-byte boundary), 11,264 of `.text`,
 1,536 of `.rdata`, 2,048 of `.rsrc`, and 512 for a `.reloc` section that holds 8 bytes. The
 relocation directory is an RVA and a size in the data directory, and nothing requires it to have a
 section of its own. Folding those 8 bytes onto the end of `.rdata` would drop a section, pull the
-headers back to 512 bytes and save 1,024 bytes, 6.5% of the file. I don't do it. Relocations anywhere
+headers back to 512 bytes and save 1,024 bytes, 6.3% of the file. I don't do it. Relocations anywhere
 but `.reloc` is how a packer lays out a file, and looking like a packer is the antivirus-heuristic
 problem the import gating (`docs/SECURITY.md` §4) is there to reduce. I'd rather have a normal
 section table than the kilobyte.

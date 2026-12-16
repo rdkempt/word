@@ -501,25 +501,25 @@ mov byte ptr [rsi], 48
 mov cx, dx
 mov qword ptr [r9+8], 45
 mov qword ptr [rax], 0
-mov qword ptr [rip+cur_line], 10
-mov qword ptr [rip+cur_line], 11
-mov qword ptr [rip+cur_line], 12
-mov qword ptr [rip+cur_line], 13
-mov qword ptr [rip+cur_line], 14
-mov qword ptr [rip+cur_line], 15
-mov qword ptr [rip+cur_line], 16
-mov qword ptr [rip+cur_line], 17
-mov qword ptr [rip+cur_line], 18
-mov qword ptr [rip+cur_line], 19
-mov qword ptr [rip+cur_line], 2
-mov qword ptr [rip+cur_line], 20
-mov qword ptr [rip+cur_line], 3
-mov qword ptr [rip+cur_line], 4
-mov qword ptr [rip+cur_line], 5
-mov qword ptr [rip+cur_line], 6
-mov qword ptr [rip+cur_line], 7
-mov qword ptr [rip+cur_line], 8
-mov qword ptr [rip+cur_line], 9
+mov dword ptr [rbp - 8], 10
+mov dword ptr [rbp - 8], 11
+mov dword ptr [rbp - 8], 12
+mov dword ptr [rbp - 8], 13
+mov dword ptr [rbp - 8], 14
+mov dword ptr [rbp - 8], 15
+mov dword ptr [rbp - 8], 16
+mov dword ptr [rbp - 8], 17
+mov dword ptr [rbp - 8], 18
+mov dword ptr [rbp - 8], 19
+mov dword ptr [rbp - 8], 2
+mov dword ptr [rbp - 8], 20
+mov dword ptr [rbp - 8], 3
+mov dword ptr [rbp - 8], 4
+mov dword ptr [rbp - 8], 5
+mov dword ptr [rbp - 8], 6
+mov dword ptr [rbp - 8], 7
+mov dword ptr [rbp - 8], 8
+mov dword ptr [rbp - 8], 9
 mov qword ptr [rip+in_eof], 1
 mov qword ptr [rip+inbuf_len], 0
 mov qword ptr [rip+inbuf_pos], 0
@@ -630,7 +630,7 @@ mov rdi, 70
 mov rdi, 8
 mov rdi, [r12 + rbx*8 + 8]
 mov rdi, [rbp - 8]
-mov rdi, [rip+cur_line]
+mov rax, [rip+cur_line]
 mov rdi, r12
 mov rdi, r13
 mov rdi, r14
@@ -1057,6 +1057,7 @@ shr rdx, 1
 sub rsi, rax
 sub rsp, 192
 test al, 1
+test cl, 1
 test eax, eax
 test qword ptr [rbx - 16], 1
 test r10, r10
@@ -1363,3 +1364,85 @@ sub r12, r13
 sub r13, r12
 sub r13, r9
 sub r13, rcx
+mov eax, 1
+mov ecx, 3
+mov edx, 255
+mov esi, 65
+mov edi, 2147483647
+mov r10d, 7
+mov ebx, 3
+test byte ptr [rax - 16], 1
+test byte ptr [rax - 16], 4
+test byte ptr [rax - 16], 5
+test dil, 1
+test bl, 1
+test r12b, 1
+test r15b, 1
+test al, 7
+test dl, 1
+cmp rbx, 65
+cmp r12, 65
+cmp rax, 65
+mov r9d, 7
+mov r9d, 123456
+mov [rax], r9
+lea rax, [r13*2 + 1]
+lea rax, [rbx*2 + 1]
+mov byte ptr [rax + rcx + 8], 1
+mov byte ptr [rax + 11], 255
+mov qword ptr [rax + rcx*8 + 8], 3
+mov qword ptr [rax + 16], 131
+imul rbx, rax
+imul r12, rax
+dec rbx
+add rbx, rax
+sub r13, rax
+and r10, rbx
+and r10, [rbp + 32]
+test byte ptr [rbp - 8], 1
+test byte ptr [rbp + 24], 1
+cmp rbx, [rbp + 32]
+cmp rax, [rbp - 16]
+movzx r10, byte ptr [rsi]
+lea r10, [r10 + r10 + 1]
+mov [rdi], r10
+add rdi, 8
+lea rsi, [rsi + 8]
+push 7
+push 131
+push 100001
+push -1
+push -129
+push 2147483647
+push qword ptr [rbp - 8]
+push qword ptr [rbp + 16]
+push qword ptr [rbp - 136]
+push qword ptr [rsp + 8]
+push qword ptr [rax]
+push qword ptr [r12 + rcx*8 + 8]
+push qword ptr [r13]
+sar rax, 24
+or rax, 1
+sal rax, 3
+sub rax, 7
+sal rax, 31
+sub rax, 2147483647
+and rax, 511
+or rax, 3
+xor rax, 510
+and rax, -3
+mov dword ptr [rbp - 8], 300
+mov dword ptr [rbp - 8], 100001
+mov [rbp - 8], r9d
+mov [rbp - 8], eax
+mov eax, [rbp - 8]
+mov eax, [rax - 8]
+mov rax, [rbp]
+mov rbp, [rbp]
+mov [rip+cur_line], rax
+mov qword ptr [rip+cur_line], 0
+lea rbp, [rip+base_frame]
+mov rax, rsp
+sub rsp, 112
+mov [rsp+96], rax
+mov rsp, [rsp+96]

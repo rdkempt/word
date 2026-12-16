@@ -41,9 +41,16 @@ extra=$(comm -13 "$tmp/compiler" "$tmp/spec" | tr '\n' ' ')
 
 # ---- 2. the singleton words ------------------------------------------------
 # The lexer's reserved words (token 51) against the grammar production and the
-# 3.8 table.
-grep -B1 'emit(st, 51,' compiler/word.w | grep -oE 'text == "[a-z]+"' \
-  | sed 's/.*"\(.*\)".*/\1/' | sort -u > "$tmp/c_sing"
+# 3.8 table. lkeyword compares a name with each reserved word (range_eq) and
+# returns its token, so a word is a singleton when the `return` after its
+# compare is 51.
+awk '
+  /^lkeyword\(src, a, n, k\)/ { on = 1; next }
+  on && /^    return 0$/       { on = 0 }
+  on && /range_eq\(src, a, a \+ n, "[a-z]+"\)/ { match($0, /"[a-z]+"/); cand = substr($0, RSTART+1, RLENGTH-2); next }
+  on && /return 51$/           { if (cand != "") print cand }
+  on && /return [0-9]+$/       { cand = "" }
+' compiler/word.w | sort -u > "$tmp/c_sing"
 grep -E '^singleton +=' SPEC.md | grep -oE '"[a-z]+"' | tr -d '"' | sort -u > "$tmp/s_sing"
 
 [ -s "$tmp/c_sing" ] || { echo "FAIL: scraped no singletons from the lexer"; exit 1; }

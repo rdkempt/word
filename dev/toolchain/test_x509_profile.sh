@@ -229,6 +229,33 @@ mkcert undernotca "/CN=$HOST" "$LEAF" notca
 mkcert nosign     "/O=word profile/CN=nosign" "basicConstraints=critical,CA:TRUE
 keyUsage=critical,digitalSignature" rootca
 mkcert undernosign "/CN=$HOST" "$LEAF" nosign
+# The same keyUsage on the anchor itself (V7 to V10 below). An anchor is held
+# to keyCertSign like any other issuer when it issues a certificate on the
+# path. The one that issues nothing is the stored certificate itself sent as
+# the leaf, and none of the three asks it for keyCertSign (A9). A leaf that
+# only carries the anchor's name was issued by it all the same (V9), and so
+# was a re-issued copy of the anchor with the same name and key (V10).
+mkroot rootnosign "basicConstraints=critical,CA:TRUE
+keyUsage=critical,digitalSignature"
+mkcert underrootnosign "/CN=$HOST" "$LEAF" rootnosign
+mkcert namedasroot "/O=word profile/CN=rootnosign" "$LEAF" rootnosign
+ssl "request a re-issued copy of rootnosign" req -new -key rootnosign.key -out reissued.csr \
+  -subj "/O=word profile/CN=rootnosign"
+printf '%s\n' "$CA" > reissued.ext
+ssl "re-issue rootnosign with keyCertSign" x509 -req -in reissued.csr -CA rootnosign.crt \
+  -CAkey rootnosign.key -CAcreateserial -out reissued.crt -days 2 -sha256 -extfile reissued.ext
+der reissued
+mkroot selfanchor "basicConstraints=critical,CA:TRUE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:$HOST"
+# An anchor with no keyUsage at all, which places no restriction (A10, A11).
+# Real stores carry them: 3 of the 150 in one Linux bundle, 9 of the 58 in one
+# Windows ROOT store.
+mkroot rootnoku "basicConstraints=critical,CA:TRUE"
+mkcert undernoku "/CN=$HOST" "$LEAF" rootnoku
+mkcert internoku "/O=word profile/CN=internoku" "$CA" rootnoku
+mkcert vianoku   "/CN=$HOST" "$LEAF" internoku
 mkcert wronghost  "/CN=other" "basicConstraints=CA:FALSE
 keyUsage=critical,digitalSignature
 extendedKeyUsage=serverAuth
@@ -495,6 +522,9 @@ check "A5 leaf carrying no EKU (unrestricted)"              ACCEPTED ACCEPTED AC
 check "A6 wildcard SAN covering the host"                   ACCEPTED ACCEPTED ACCEPTED rootca  wildcard
 check "A7 unknown extension, NOT critical, is ignored"      ACCEPTED ACCEPTED ACCEPTED rootca  unkncrit
 check "A8 the server also sends the anchor"                 ACCEPTED ACCEPTED ACCEPTED rootca  good rootca
+check "A9 the leaf is the anchor, keyUsage digitalSignature only" ACCEPTED ACCEPTED ACCEPTED selfanchor selfanchor
+check "A10 an anchor carrying no keyUsage issues the leaf"  ACCEPTED ACCEPTED ACCEPTED rootnoku undernoku
+check "A11 the same anchor, through an intermediate"        ACCEPTED ACCEPTED ACCEPTED rootnoku vianoku internoku
 
 echo
 echo "== critical extensions nothing here processes: RFC 5280 4.2 says REJECT =="
@@ -516,6 +546,10 @@ check "V3 SAN does not cover the host"                      REJECTED REJECTED RE
 check "V4 chain to an anchor that is not the trust store"   REJECTED REJECTED REJECTED rootca untrustedleaf
 check "V5 name constraint the leaf VIOLATES"                REJECTED REJECTED REJECTED rootca underncbad ncintx
 check "V6 the same constraint, not marked critical"         REJECTED REJECTED REJECTED rootca underncbadnc ncintxnc
+check "V7 anchor whose keyUsage omits keyCertSign"          REJECTED REJECTED REJECTED rootnosign underrootnosign
+check "V8 the same, with the server sending the anchor too" REJECTED REJECTED REJECTED rootnosign underrootnosign rootnosign
+check "V9 a leaf carrying that anchor's own name, issued by it" REJECTED REJECTED REJECTED rootnosign namedasroot
+check "V10 a re-issued copy of that anchor allowing keyCertSign" REJECTED REJECTED REJECTED rootnosign underrootnosign reissued
 
 echo
 echo "== keyUsage: what the key may be used for =="

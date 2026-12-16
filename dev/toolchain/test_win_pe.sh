@@ -297,7 +297,7 @@ if command -v objdump >/dev/null 2>&1 && [ -f "$tmp/fetch.exe" ]; then
       && echo "  ok: w_syscall maps getrandom (318) for a non-net PE that needs it" \
       || { echo "  FAIL: no getrandom mapping emitted for random() in a non-net PE"; fail=1; }
   else
-    echo "  SKIP: random() PE did not build"
+    echo "  FAIL: random() PE did not build"; fail=1
   fi
 
   # The socket verbs had the same problem. The ws2_32 layer was gated on the net
@@ -314,7 +314,7 @@ if command -v objdump >/dev/null 2>&1 && [ -f "$tmp/fetch.exe" ]; then
       && echo "  ok: w_syscall maps socket (41) for it" \
       || { echo "  FAIL: no socket mapping emitted for connect() without a net verb"; fail=1; }
   else
-    echo "  SKIP: socket-verb PE did not build"
+    echo "  FAIL: socket-verb PE did not build"; fail=1
   fi
 
   # fs.dir too: Windows doesn't read a directory through a handle, so the OS
@@ -325,12 +325,16 @@ if command -v objdump >/dev/null 2>&1 && [ -f "$tmp/fetch.exe" ]; then
     objdump -x "$tmp/dr0.exe" 2>/dev/null | grep -qi 'FindFirstFileW' \
       && echo "  ok: a PE that calls dir() imports FindFirstFileW" \
       || { echo "  FAIL: dir() in a PE has nothing to list a directory with"; fail=1; }
+  else
+    echo "  FAIL: dir() PE did not build"; fail=1
   fi
   printf 'import fs\nout(kind(read("x")))\n' > "$tmp/rd0.w"
   if "$WORD" build -win "$tmp/rd0.w" -o "$tmp/rd0.exe" 2>/dev/null; then
     objdump -x "$tmp/rd0.exe" 2>/dev/null | grep -qi 'FindFirstFileW' \
       && { echo "  FAIL: an fs PE that never lists a directory imports FindFirstFileW"; fail=1; } \
       || echo "  ok: an fs PE that never calls dir() does not (gated on the call)"
+  else
+    echo "  FAIL: read() PE did not build"; fail=1
   fi
 
   # Every syscall number the emitted runtime issues has to be in w_syscall's
@@ -344,7 +348,7 @@ if command -v objdump >/dev/null 2>&1 && [ -f "$tmp/fetch.exe" ]; then
       && echo "  ok: a non-net PE that calls now() imports GetSystemTimeAsFileTime" \
       || { echo "  FAIL: now() in a non-net PE has no clock; it would answer 0"; fail=1; }
   else
-    echo "  SKIP: now() PE did not build"
+    echo "  FAIL: now() PE did not build"; fail=1
   fi
   printf 'import fs\nout(rename("a.tmp", "b.tmp"))\n' > "$tmp/rn.w"
   if "$WORD" build -win "$tmp/rn.w" -o "$tmp/rn.exe" 2>/dev/null; then
@@ -352,7 +356,7 @@ if command -v objdump >/dev/null 2>&1 && [ -f "$tmp/fetch.exe" ]; then
       && echo "  ok: a PE that calls fs.rename imports MoveFileExA" \
       || { echo "  FAIL: fs.rename in a PE has no rename; it would always fail"; fail=1; }
   else
-    echo "  SKIP: fs.rename PE did not build"
+    echo "  FAIL: fs.rename PE did not build"; fail=1
   fi
   # ...and a program that needs none of the three imports none of them.
   if [ -f "$tmp/hw.exe" ]; then
@@ -578,7 +582,7 @@ if command -v objdump >/dev/null 2>&1 && [ -f "$tmp/hw.exe" ]; then
         && echo "  ok: $1 imports $3" \
         || { echo "  FAIL: $1 does not import $3"; fail=1; }
     else
-      echo "  SKIP: $1 did not build"
+      echo "  FAIL: $1 did not build"; fail=1
     fi
   }
   gate_check "args()"    'a = args()
@@ -613,7 +617,7 @@ exec("x", args())
       [ -z "$extra" ] && echo "  ok: $1 imports none of $3" \
         || { echo "  FAIL: $1 imports$extra"; fail=1; }
     else
-      echo "  SKIP: $1 did not build"
+      echo "  FAIL: $1 did not build"; fail=1
     fi
   }
   gate_absent "a socket-only program" 'ip = bytes(4)
@@ -677,7 +681,7 @@ if [ -n "$PE_KIND" ]; then
     net_probe "https fetch under $R (TLS 1.3 + chain verification)" "https://api.github.com/" any
     net_probe "https fetch under $R (anchored on a SHA-1 self-signed root)" "https://example.com/"
   else
-    echo "  SKIP: net fetcher did not build"
+    echo "  FAIL: net fetcher did not build"; fail=1
   fi
 fi
 

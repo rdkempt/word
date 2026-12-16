@@ -1,7 +1,7 @@
-measured    2026-09-24 19:35 UTC
-revision    b3a2487
+measured    2026-12-16 19:57 UTC
+revision    bd9b324 (dirty tree: README.md, SPEC.md, compiler/word.w, dev/toolchain/README.md, dev/toolchain/corpus.txt and 13 more)
 machine     a developer machine
-cpu         Intel(R) Core(TM) Ultra 9 275HX (24 cores)
+cpu         Intel(R) Core(TM) Ultra 9 275HX (1 cores)
 kernel      Linux 6.6.87.2-microsoft-standard-WSL2
 reps        10 per benchmark per language
 

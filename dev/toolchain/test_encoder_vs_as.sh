@@ -97,6 +97,8 @@ imul rax, rbx, 0x100000000
 shl rax, 256
 lea rax, rbx
 push eax
+push 0x100000000
+push dword ptr [rax]
 movzx rax, rbx
 mov [rax], 5
 mov rax, 0x1ffffffffffffffff

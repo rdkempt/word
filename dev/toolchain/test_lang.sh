@@ -997,6 +997,8 @@ asmrefuse "x86 syscall with an operand" "" "    syscall rax"                "too
 asmrefuse "x86 a store with no size"    "" "    mov [rax], 5"               "the operand size is ambiguous"
 asmrefuse "x86 lea from a register"     "" "    lea rax, rbx"               "unsupported operand form"
 asmrefuse "x86 push a 32-bit register"  "" "    push eax"                   "unsupported operand form"
+asmrefuse "x86 push an imm past 32 bits" "" "    push 0x100000000"           "the immediate does not fit"
+asmrefuse "x86 push a dword in memory"  "" "    push dword ptr [rax]"       "unsupported operand form"
 asmrefuse "x86 movzx from 64 bits"      "" "    movzx rax, rbx"             "unsupported operand form"
 asmrefuse "x86 sete into 32 bits"       "" "    sete eax"                   "unsupported operand form"
 asmrefuse "x86 addsd from a gpr"        "" "    addsd xmm0, rax"            "unsupported operand form"
@@ -1013,6 +1015,22 @@ asmrefuse "an alignment of 3"           "" "    .align 3"                   "pow
 asmrefuse "a .space fill value"         "" "    .space 8, 1"                ".space takes one size"
 asmrefuse "data in .bss"                "" "    .section .bss\n    .byte 1" ".bss holds only"
 asmrefuse "an unknown directive"        "" "    .bogus 1"                   "unhandled directive"
+
+# A string's escapes, and a `#` after an escaped quote. The scan for a line's
+# comment used to take `\"` for the end of the string, so the `#` that followed
+# cut the line off there. The three strings land in .rodata one after another,
+# and the test reads the bytes back out of the image.
+printf '%s\n' '.intel_syntax noprefix' '.global _start' '.text' '_start:' '    ret' '.section .rodata' \
+  '    .ascii "M1:a\"#b\\c:e#f;"   # a comment, with a "quote" in it' \
+  '    .ascii "M2:x\"y;"' \
+  '    .asciz "M3:\t\n\r\0;"' > "$tmp/str.s"
+rm -f "$tmp/str.out"
+if "$WORD" asm -linux "$tmp/str.s" "$tmp/str.out" > "$tmp/asm.err" 2>&1; then
+  case "$(od -An -v -tx1 "$tmp/str.out" | tr -d ' \n')" in
+    *4d313a612223625c633a6523663b4d323a7822793b4d333a090a0d003b00*) ok "asm: string escapes, and a # after an escaped quote" ;;
+    *) bad "asm: string escapes, and a # after an escaped quote" "the strings' bytes are not in the image" ;;
+  esac
+else bad "asm: string escapes, and a # after an escaped quote" "[$(head -c 200 "$tmp/asm.err")]"; fi
 
 # A decimal immediate of 2^62 or more used to fault inside the assembler
 # (integer overflow, exit 70). 2^63-1 shifted right 60 exits 7.
@@ -2542,6 +2560,160 @@ for f in -linux -arm64; do
   else bad "sys gating: execve ($f)" "$n non-exec programs issue it, or the exec program does not"; fi
 done
 
+# Every syscall number a program's runtime issues has to have a case in its OS
+# layer's dispatch: w_syscall on Windows, m_syscall on macOS. A number with no
+# case falls through to -1, and the call quietly fails where it is. random()
+# (318), now() (228) and fs.rename (82) each fell through like that on Windows
+# once, and test_win_pe.sh checks those three by name. This reads the number at
+# every `call w_syscall` and `bl m_syscall` in one small program per feature,
+# following a local label back to every way into it, and looks for its case, so
+# a new path whose number the gate leaves out fails here too. A site whose
+# number can't be read that way fails as well, since it can't be checked. Only
+# the routines a program can reach from _start count: every image carries
+# rt_random and rt_now whether it calls them or not, and the shim rightly has
+# no case for their numbers in a program that never does. macOS
+# maps no socket calls and no getdents64 (61, 198, 203 and 208, in arm64 Linux
+# numbering), which is why net and dir() answer none there (SPEC 12.1, 12.2),
+# so those four are expected to have no case.
+cat > "$tmp/shim.awk" <<'AWK'
+BEGIN { nal = split(allow, al, " "); for (k = 1; k <= nal; k++) allowed[al[k]] = 1 }
+{ L[NR] = $0 }
+/^    (j[a-z]+|b|b\.[a-z]+|cbn?z [a-z0-9]+,|tbn?z [a-z0-9]+, #[0-9]+,) \.[A-Za-z0-9_.]+$/ { src[$NF] = src[$NF] " " NR }
+END {
+  # What the program reaches: every label from _start, through each name an
+  # instruction or a data word mentions, and into the next label when control
+  # can fall through to it (fn_x: is followed directly by fn_x.body:). A jump
+  # to a local label reaches the routine it's in: rt_udp is `b .cn_check`,
+  # into rt_connect.
+  for (i = 1; i <= NR; i++) if (L[i] ~ /^[A-Za-z_][A-Za-z0-9_.]*:/) { n = L[i]; sub(/:.*/, "", n); islab[n] = 1 }
+  cur = ""; ins = 0; last = ""
+  for (i = 1; i <= NR; i++) {
+    l = L[i]
+    if (l ~ /^[A-Za-z_][A-Za-z0-9_.]*:/) {
+      n = l; sub(/:.*/, "", n)
+      if (cur != "" && (ins == 0 || last !~ /^    (ret|jmp|b|br)( |$)/)) adj[cur] = adj[cur] " " n
+      cur = n; ins = 0
+    } else if (l ~ /^\.[A-Za-z0-9_.]+:/) { n = l; sub(/:.*/, "", n); dotown[n] = cur }
+    else if (l ~ /^    [a-z]/) { ins++; last = l }
+    else if (l ~ /^ *\.(text|data|bss|section)( |$)/) { cur = ""; ins = 0 }
+    owner[i] = cur
+  }
+  for (i = 1; i <= NR; i++) {
+    l = L[i]; sub(/^[A-Za-z_][A-Za-z0-9_.]*:/, "", l)
+    gsub(/"[^"]*"/, "", l)
+    if (target == "win") sub(/#.*/, "", l); else sub(/\/\/.*/, "", l)
+    gsub(/[^A-Za-z0-9_.]+/, " ", l)
+    n = split(l, t, " ")
+    for (k = 1; k <= n; k++)
+      if (t[k] in islab) adj[owner[i]] = adj[owner[i]] " " t[k]
+      else if ((t[k] in dotown) && dotown[t[k]] != owner[i]) adj[owner[i]] = adj[owner[i]] " " dotown[t[k]]
+  }
+  live["_start"] = 1; q[1] = "_start"; qn = 1
+  for (h = 1; h <= qn; h++) {
+    n = split(adj[q[h]], t, " ")
+    for (k = 1; k <= n; k++) if (!(t[k] in live)) { live[t[k]] = 1; q[++qn] = t[k] }
+  }
+  shim = (target == "win") ? "w_syscall:" : "m_syscall:"
+  for (i = 1; i <= NR && L[i] != shim; i++) ;
+  for (; i <= NR; i++) {
+    if (target == "win") {
+      if (L[i] == ".wsc_ret:") break
+      if (L[i] ~ /^    cmp r15, [0-9]+$/) { n = L[i]; sub(/.* /, "", n); cases[n] = 1; nc++ }
+    } else {
+      if (L[i] == "    b .ms_fail") break
+      if (L[i] ~ /^    mov x9, #[0-9]+$/) { n = L[i]; sub(/.*#/, "", n); cases[n] = 1; nc++ }
+    }
+  }
+  site = (target == "win") ? "    call w_syscall" : "    bl m_syscall"
+  for (i = 1; i <= NR; i++) if (L[i] == site && (owner[i] in live)) {
+    ns++; split("", seen); unread = 0
+    nv = split(val(i, 0), v, " ")
+    if (nv == 0) unread = 1
+    for (k = 1; k <= nv; k++)
+      if (v[k] == "?") unread = 1
+      else if (!(v[k] in cases) && !(v[k] in allowed) && !(v[k] in told)) { print "no case for " v[k]; told[v[k]] = 1 }
+    if (unread) print "unreadable site at line " i
+  }
+  print "sites " ns + 0 " cases " nc + 0
+}
+# The number in rax (x8 on arm64) on the way into line i: a list, with "?" for
+# a way in that sets it some other way or can't be followed.
+function val(i, depth,    j, l, lab, r, s, n, k) {
+  if (depth > 12) return "?"
+  for (j = i - 1; j > 0; j--) {
+    l = L[j]
+    if (l ~ /^\.[A-Za-z0-9_.]+:$/) {
+      lab = substr(l, 1, length(l) - 1)
+      if (lab in seen) return ""
+      seen[lab] = 1; r = ""
+      if (L[j - 1] !~ /^    (jmp|b|ret)( |$)/) r = r " " val(j, depth + 1)
+      n = split(src[lab], s, " ")
+      for (k = 1; k <= n; k++) r = r " " val(s[k], depth + 1)
+      return r
+    }
+    if (l ~ /^[A-Za-z_][A-Za-z0-9_.]*:$/ || l ~ /^    (ret|call|bl|blr)( |$)/) return "?"
+    if (target == "win") {
+      if (l ~ /^    (xor rax, rax|xor eax, eax)$/) return "0"
+      if (l ~ /^    mov rax, [0-9]+( |$)/) { n = l; sub(/^    mov rax, /, "", n); sub(/ .*/, "", n); return n }
+      if (l ~ /^    (div|idiv|mul|lods[bwdq]|cpuid|cmpxchg|rdtsc|cdqe|cwde|cbw)( |$)/) return "?"
+      if (l ~ /^    [a-z]+ (rax|eax|ax|al)(,|$)/ && l !~ /^    (cmp|test|push) /) return "?"
+    } else {
+      if (l ~ /^    mov x8, #[0-9]+$/) { n = l; sub(/.*#/, "", n); return n }
+      if (l ~ /^    ldp [a-z0-9]+, (x8|w8),/) return "?"
+      if (l ~ /^    [a-z.]+ (x8|w8)(,|$)/ && l !~ /^    (cmp|cmn|tst|st[a-z]*|cbn?z|tbn?z) /) return "?"
+    }
+  }
+  return "?"
+}
+AWK
+sc_progs=""
+scprog() { printf "$2" > "$tmp/sc_$1.w"; sc_progs="$sc_progs $1"; }
+scprog out      'out(1)\n'
+scprog err      'err("x")\n'
+scprog fault    'a = text(1)\ni = 3\nout(a[i])\n'
+scprog in       'out(in())\n'
+scprog ended    'out(ended())\n'
+scprog read     'out(len(read("x")))\n'
+scprog write    'out(write("x", "y"))\n'
+scprog append   'out(append("x", "y"))\n'
+scprog rename   'out(rename("x", "y"))\n'
+scprog dir      'out(kind(dir(".")))\n'
+scprog writex   'out(writex("x", bytes(1)))\n'
+scprog exec     'l = text(1)\nl[0] = 0\nx = exec("x", l)\n'
+scprog sock     'ip = bytes(4)\nfd = connect(ip, 9)\nout(timeout(fd, 10))\nout(send(fd, bytes(1)))\nout(recv(fd, bytes(4)))\nout(close(fd))\n'
+scprog udp      'ip = bytes(4)\nout(udp(ip, 53))\n'
+scprog random   'out(random())\n'
+scprog now      'out(now())\n'
+scprog get      'out(len(get("http://example.com/")))\n'
+scprog args     'out(len(args()))\n'
+scprog env      'out(env("PATH"))\n'
+scprog image    'out(kind(image()))\n'
+scprog store    'out(kind(cacerts()))\nout(kind(nameservers()))\n'
+scprog mark     'm = mark()\nout(len(text(9)))\nreset(m)\nout(m)\n'
+scprog asm      'asmput("x")\nout(len(asmtake()))\n'
+scprog big      'a = array(20000000)\nout(len(a))\n'
+for sc_f in -win -mac; do
+  sc_allow=""; [ "$sc_f" = -mac ] && sc_allow="61 198 203 208"
+  sc_n=0; sc_sites=0; sc_bad=""
+  for sc_p in $sc_progs; do
+    if ! "$WORD" build $sc_f -asm "$tmp/sc_$sc_p.w" > "$tmp/sc_$sc_p$sc_f.s" 2>/dev/null; then
+      sc_bad="$sc_bad $sc_p: no asm;"; continue
+    fi
+    sc_r=$(awk -v target="${sc_f#-}" -v allow="$sc_allow" -f "$tmp/shim.awk" "$tmp/sc_$sc_p$sc_f.s")
+    sc_s=$(printf '%s\n' "$sc_r" | sed -n 's/^sites \([0-9]*\) cases \([0-9]*\)$/\1 \2/p')
+    sc_ns=${sc_s% *}; sc_nc=${sc_s#* }
+    if [ -z "$sc_s" ] || [ "$sc_ns" = 0 ] || [ "$sc_nc" = 0 ]; then
+      sc_bad="$sc_bad $sc_p: found no call sites or no dispatch [$sc_s];"; continue
+    fi
+    sc_o=$(printf '%s\n' "$sc_r" | grep -v '^sites ' | tr '\n' ' ')
+    [ -n "$sc_o" ] && sc_bad="$sc_bad $sc_p: $sc_o;"
+    sc_n=$((sc_n + 1)); sc_sites=$((sc_sites + sc_ns))
+  done
+  if [ -z "$sc_bad" ]; then
+    ok "every syscall $sc_n programs issue has a case in the OS layer ($sc_f, $sc_sites call sites)"
+  else bad "syscall dispatch ($sc_f)" "$sc_bad"; fi
+done
+
 # --- a literal operand folded into the instruction's immediate ---------------
 #
 # `i + 1`, `i - 1` and `i < n` against a constant lower to one instruction that
@@ -2665,7 +2837,7 @@ cat > "$p" <<'EOF'
 out(60 * 60 * 24)
 EOF
 "$WORD" build -asm "$p" 2>/dev/null | sed -n '/^fn__toplevel\.body:/,/^fn_/p' > "$tmp/fold.s"
-if grep -q 'movabs rax, 172801' "$tmp/fold.s" && ! grep -q 'imul' "$tmp/fold.s"; then
+if grep -q 'mov eax, 172801' "$tmp/fold.s" && ! grep -q 'imul' "$tmp/fold.s"; then
   ok "60 * 60 * 24 is emitted as the number, with no multiply left"
 else bad "constant fold" "still emitting arithmetic"; fi
 cdie "a folded-away divide by zero still faults at run time" "divide by zero" 70 <<'EOF'
@@ -2835,7 +3007,11 @@ EOF
 #
 # The fact dies at the first statement that writes `i`: after `i = i + 1` the
 # guard's answer is about the value before it.
-bc_count() { "$WORD" build -asm "$1" 2>/dev/null | grep -c 'jae rt_boundsidx' || true; }
+# A bounds check is `cmp rcx, [rax]` and the `jae` after it. Where the jump
+# goes isn't part of it: inside a loop it's a stub that writes the line out
+# first (the line register, SPEC 14), and anywhere else it's rt_boundsidx.
+bc_filter() { awk '/^ *cmp rcx, \[rax\]$/ { c = 1; next } c == 1 && /^ *jae / { n++ } { c = 0 } END { print n + 0 }'; }
+bc_count() { "$WORD" build -asm "$1" 2>/dev/null | bc_filter; }
 
 cat > "$p" <<'EOF'
 sum(a)
@@ -2854,7 +3030,7 @@ EOF
 if [ "$("$WORD" run "$p" 2>&1)" = "7" ]; then ok "an elided loop still sums the region"
 else bad "an elided loop still sums the region" "7"; fi
 if [ "$(bc_count "$p")" = "0" ]; then ok "a[i] under its own guard checks nothing"
-else bad "a[i] under its own guard" "expected no jae rt_boundsidx, got $(bc_count "$p")"; fi
+else bad "a[i] under its own guard" "expected no bounds check, got $(bc_count "$p")"; fi
 
 # The shapes that must keep the check. Each is a real out-of-range read away
 # from the shape above, so each is spelled out rather than trusted.
@@ -3081,10 +3257,12 @@ EOF
 
 # --- the line a fault reports, across a call --------------------------------
 #
-# Every function stores its own line, so on return `cur_line` holds whatever
-# the callee last executed. A statement that calls and then faults used to
-# report a line inside a function that had already returned. The line is put
-# back after a call, but only in a statement where something after the call can
+# Every function stores its own line. When that was one global for the whole
+# program, a return left it holding whatever the callee last executed, and a
+# statement that called and then faulted reported a line inside a function
+# that had already returned. On x86-64 each function now keeps its line in its
+# own frame, where a callee can't reach it. On arm64 the line is put back
+# after a call, but only in a statement where something after the call can
 # still fault, which is also what decides whether a statement needs its line
 # stored at all.
 cdie "an overflow after a call names the caller" "p.w:5: integer overflow" 70 <<'EOF'
@@ -3141,6 +3319,216 @@ b = 2305843009213693951
 out(a + b + b)
 EOF
 
+# On x86-64 a function's line is in its own frame, so nothing a deeper call
+# does can change what a shallower one reports. Each of these faults in a
+# frame that calls have come back to: after deeper recursion, after callees
+# that ran loops on lines of their own, after two calls and an out(), and on
+# the way back up through every frame of a recursion.
+cdie "a fault after deeper recursion has returned names its own statement" "p.w:6: index 9" 70 <<'EOF'
+down(n, xs)
+    if n == 0
+        return 0
+    r = down(n - 1, xs)
+    if n == 3
+        return xs[r + 9]
+    return r
+out(down(5, array(2)))
+EOF
+cdie "and one after callees that ran loops of their own" "p.w:11: index 9" 70 <<'EOF'
+leaf(n)
+    s = 0
+    i = 0
+    loop i < n
+        s = s + i
+        i = i + 1
+    return s
+mid(n)
+    return leaf(n) + leaf(n + 1)
+top(xs)
+    return xs[mid(3)]
+out(top(array(2)))
+EOF
+cdie "two calls and an out() and then an overflow names the statement" "p.w:7: integer overflow" 70 <<'EOF'
+big()
+    y = 2305843009213693951
+    return y
+f(a)
+    t = a + 1
+    out(t)
+    return big() + big() + t
+out(f(2))
+EOF
+cdie "a fault on the way back up a recursion names the frame it is in" "p.w:13: number expected" 70 <<'EOF'
+note(v)
+    out(v)
+    return v
+bad(v)
+    w = v
+    if w > 0
+        return none
+    return w
+r(n)
+    if n == 0
+        return 0
+    k = note(n) + r(n - 1)
+    return k + bad(k)
+out(r(3))
+EOF
+
+# A guard that runs ahead of its function's prologue (SPEC 14) is still on the
+# caller's frame. It stores no line there, and its one fault, the overflow of
+# the value it returns, writes the line on the way out. So the overflow names
+# the guard's return, and a guard that returned has left the caller's line as
+# it was. The first program's guard is checked to be one of these: its `jo`
+# comes before its `push rbp`.
+cdie "an overflow in a guard that runs before its frame names the guard's return" "p.w:3: integer overflow" 70 <<'EOF'
+g(n)
+    if n < 0
+        return n - 1
+    return n
+m = 0 - 2305843009213693951 - 2305843009213693951 - 2
+out(g(m))
+EOF
+if "$WORD" build -asm "$p" 2>/dev/null | awk '/^fn_g:/ { f = 1 } f && /push rbp/ { exit } f && /^    jo / { j = 1 } END { exit j ? 0 : 1 }'; then
+  ok "and that guard does run before its frame"
+else
+  bad "and that guard does run before its frame" "no overflow jump ahead of the prologue of fn_g"
+fi
+cdie "a guard that returned leaves its caller's line alone" "p.w:6: index 7" 70 <<'EOF'
+g(n)
+    if n < 2
+        return n + 1
+    return n
+f(xs)
+    return g(1) + xs[7]
+out(f(array(2)))
+EOF
+
+# A contract wrapper is called like the function it wraps, and its frame is
+# the one the body's guard and the body's stack check report through.
+cdie "the same guard under a contract" "p.w:3: integer overflow" 70 <<'EOF'
+g(n)
+    if n < 0
+        return n - 1
+    return n
+g:before
+    return n < 5
+m = 0 - 2305843009213693951 - 2305843009213693951 - 2
+out(g(m))
+EOF
+cdie "a fault after a call through a contract names the caller" "p.w:8: index 7" 70 <<'EOF'
+g(n)
+    if n < 2
+        return n + 1
+    return n
+g:after
+    return result > 0
+f(xs)
+    return g(1) + xs[7]
+out(f(array(2)))
+EOF
+cdie "the stack guard names the call that recursed" "p.w:2: stack exhausted" 70 <<'EOF'
+deep(n)
+    return deep(n + 1) + 1
+out(deep(0))
+EOF
+cdie "the stack guard through a contract names the call that recursed" "p.w:2: stack exhausted" 70 <<'EOF'
+deep(n)
+    return deep(n + 1) + 1
+deep:after
+    return result > 0
+out(deep(0))
+EOF
+cdie "a fault in an :after hook names the hook" "p.w:4: region expected, got a number" 70 <<'EOF'
+half(n)
+    return n / 2
+half:after
+    return result[0] == 1
+out(half(4))
+EOF
+
+# The bundled net library stores no line of its own, so a fault inside it
+# names the program's statement that called in, and once the call is back the
+# program's own faults name their own statements again. Names are global, so
+# a program that carries the library can call sha256 itself, and can put a
+# hook on it, whose statements are the program's and name their own lines.
+cdie "a fault inside the net library names the statement that called in" "p.w:2: region expected, got a number" 70 <<'EOF'
+x = 5
+y = sha256(x)
+out(y)
+if x == 0
+    out(get("http://127.0.0.1:1/"))
+EOF
+cdie "and after such a call the program's own fault names its own statement" "p.w:4: index 32" 70 <<'EOF'
+f(a)
+    b = array(2)
+    h = sha256(b)
+    return a[len(h)]
+if false
+    out(get("http://127.0.0.1:1/"))
+out(f(array(3)))
+EOF
+cdie "a hook on a library function names its own line" "p.w:2: contract violation in sha256" 70 <<'EOF'
+sha256:before
+    return len(msg) < 4
+if false
+    out(get("http://127.0.0.1:1/"))
+out(len(sha256(array(2))))
+out(len(sha256(array(9))))
+EOF
+cdie "a fault inside the library under such a hook is still located" "p.w:2: region expected, got a number" 70 <<'EOF'
+sha256:before
+    return true
+if false
+    out(get("http://127.0.0.1:1/"))
+x = 7
+out(len(sha256(x)))
+EOF
+cdie "and a fault after a hooked library call names the caller" "p.w:5: index 32" 70 <<'EOF'
+sha256:after
+    return len(result) == 32
+f(a)
+    h = sha256(array(2))
+    return a[len(h)]
+if false
+    out(get("http://127.0.0.1:1/"))
+out(f(array(3)))
+EOF
+# The library calls sha256 itself (hmac_sha256 does, twice), so the hook also
+# runs with the library as its caller, and still names its own line: when it
+# says no, and when it faults.
+cdie "a hook the library itself reaches names its own line" "p.w:2: contract violation in sha256" 70 <<'EOF'
+sha256:before
+    return len(msg) < 100
+if false
+    out(get("http://127.0.0.1:1/"))
+k = array(4)
+out(len(hmac_sha256(k, array(3))))
+out(len(hmac_sha256(k, array(60))))
+EOF
+cdie "and so does a fault inside that hook" "p.w:2: index 70 out of bounds for a region of length 67" 70 <<'EOF'
+sha256:before
+    return msg[70] == 0
+if false
+    out(get("http://127.0.0.1:1/"))
+k = array(4)
+out(len(hmac_sha256(k, array(3))))
+EOF
+
+# The same question asked of generated programs (fault_lines.sh). In each one
+# any of a few dozen statements can be made to fault, among calls, loops, loop
+# tests, hooks and a recursion, and each has to name its own line. The
+# generator knows the line it put each fault on, so nothing is written down
+# here. FAULT_LINES_N programs: 12 by default, and 5 on Windows, where starting
+# a process costs twenty times what it does on Linux and each program is
+# started about thirty times.
+fln=12; [ "$win" = 1 ] && fln=5
+if fl=$(WORD="$WORD" sh "$here/fault_lines.sh" "${FAULT_LINES_N:-$fln}" 1 2>&1); then
+  ok "generated programs: $(echo "$fl" | tail -1)"
+else
+  bad "generated programs fault on the statement's own line" "$(echo "$fl" | tail -4 | tr '\n' ' ')"
+fi
+
 # A statement that can't fault (a literal or a plain local read into a local)
 # needs no line store, because it can never produce a located message.
 cat > "$p" <<'EOF'
@@ -3151,16 +3539,26 @@ f(q)
     return z + q
 out(f(1))
 EOF
-# Three stores: `return z + q`, the `out(f(1))` statement, and the one put back
-# after `call fn_f` because `out` can still fault. The three that cannot
-# (`x = 5`, `y = x`, `z = y`) store nothing. They are counted from the first
-# function on, past the runtime, whose rt_init stores line 1 before any
-# statement runs.
-lnst() { "$WORD" build -asm "$1" 2>/dev/null | awk '/^fn_/ { f = 1 } f' | grep -c 'mov qword ptr \[rip+cur_line\]'; }
-if [ "$(lnst "$p")" = "3" ]; then
+# Two stores: `return z + q` and the `out(f(1))` statement. The three that
+# cannot fault (`x = 5`, `y = x`, `z = y`) store nothing, and nothing is put
+# back after `call fn_f`, though `out` can still fault: the line is in the
+# caller's frame, which the call didn't touch. They are counted from the first
+# function on, past _start, which stores line 1 before any statement runs.
+# A store is a `mov` into the frame's line slot, or for a function's first
+# statement the `push` that takes the slot in the prologue, right behind the
+# stack guard (SPEC 14). The top level's `out(f(1))` is one of those.
+lnst() { "$WORD" build -asm "$1" 2>/dev/null | awk '/^fn_/ { f = 1 } f && /mov dword ptr \[rbp - 8\], / { c++ } f && prev ~ /jb rt_stack/ && /^    push [0-9]+$/ { c++ } { prev = $0 } END { print c + 0 }'; }
+if [ "$(lnst "$p")" = "2" ]; then
   ok "a statement that cannot fault stores no line"
 else
-  bad "a statement that cannot fault stores no line" "expected 3 line stores, got $(lnst "$p")"
+  bad "a statement that cannot fault stores no line" "expected 2 line stores, got $(lnst "$p")"
+fi
+# The arm64 build of the same program does put the line back: three stores.
+lnst_a() { "$WORD" build -arm64 -asm "$1" 2>/dev/null | awk '/^fn_/ { f = 1 } f' | grep -c 'str x9, .*cur_line'; }
+if [ "$(lnst_a "$p")" = "3" ]; then
+  ok "and on arm64 the line goes back after the call"
+else
+  bad "and on arm64 the line goes back after the call" "expected 3 line stores, got $(lnst_a "$p")"
 fi
 # One that can fault still stores its line.
 cat > "$p" <<'EOF'
@@ -3169,7 +3567,7 @@ f(q)
     return x
 out(f(1))
 EOF
-if [ "$(lnst "$p")" -ge 3 ]; then
+if [ "$(lnst "$p")" = "2" ]; then
   ok "a statement that can fault still stores its line"
 else
   bad "a statement that can fault still stores its line" "the store went missing"
@@ -3276,12 +3674,16 @@ EOF
 # The loop's line goes back at the top of a pass only when the test can fault
 # on a later pass where it didn't on the first, and that takes a body that
 # changes something the test reads. A counted loop's test compares numbers, a
-# hoisted len() runs once, a call to one of the program's functions puts the
-# line back after itself, an inlined accessor reads a list the body doesn't
-# reassign, and a parameter compared with a counter stays what it was. So none
-# of these five loops stores a line per pass, and the two after them do. The
-# count is the same on arm64, which has no hoisted len().
-lntop() { lt_x=$("$WORD" build -asm "$1" 2>/dev/null | awk '/\.align 16/{a=1;next} a==1&&/:$/{a=2;next} a==2{ if ($0 ~ /rip\+cur_line\]/) c++; a=0 } END{print c+0}')
+# hoisted len() runs once, a call to one of the program's functions answers a
+# number here (and on arm64 puts the line back after itself), an inlined
+# accessor reads a list the body doesn't reassign, and a parameter compared
+# with a counter stays what it was. So none of these five loops stores a line
+# per pass, and the two after them do. The count is the same on arm64, which
+# has no hoisted len().
+# On x86-64 the line a loop puts back at the top of a pass is either the store
+# into the frame's line slot or, for a test that calls nothing, a load of r9
+# (the line register, SPEC 14). Either one counts.
+lntop() { lt_x=$("$WORD" build -asm "$1" 2>/dev/null | awk '/\.align 16/{a=1;next} a==1&&/:$/{a=2;next} a==2{ if ($0 ~ /mov dword ptr \[rbp - 8\], / || $0 ~ /mov r9d, /) c++; a=0 } END{print c+0}')
   lt_a=$("$WORD" build -arm64 -asm "$1" 2>/dev/null | awk '/\.align 16/{a=1;next} a==1&&/:$/{a=2;n=0;next} a==2{ n++; if ($0 ~ /cur_line/) { c++; a=0 } else if (n >= 3) a=0 } END{print c+0}')
   if [ "$lt_x" = "$lt_a" ]; then echo "$lt_x"; else echo "x86-64 $lt_x, arm64 $lt_a"; fi; }
 cat > "$p" <<'EOF'
@@ -3402,10 +3804,10 @@ if printf '%s' "$asm" | grep -q 'cmp rcx, \[rax\]'; then
 else
   bad "the bound is the compare's memory operand" "cmp rcx, [rax]"
 fi
-if printf '%s' "$asm" | grep -q 'test qword ptr \[rax - 16\], 1'; then
+if printf '%s' "$asm" | grep -q 'test byte ptr \[rax - 16\], 1'; then
   ok "the subkind flag is the test's memory operand"
 else
-  bad "the subkind flag is the test's memory operand" "test qword ptr [rax - 16], 1"
+  bad "the subkind flag is the test's memory operand" "test byte ptr [rax - 16], 1"
 fi
 
 # When the pass can see the shape, none of that is emitted: a region allocated
@@ -3420,7 +3822,7 @@ b[2] = 7
 out(a[1] + b[2])
 EOF
 asm=$("$WORD" build -asm "$p" 2>/dev/null | awk '/^fn__toplevel:/{f=1} f')
-if printf '%s' "$asm" | grep -q 'test qword ptr \[rax - 16\], 1'; then
+if printf '%s' "$asm" | grep -q 'test [a-z]* ptr \[rax - 16\], 1'; then
   bad "a known subkind needs no dispatch" "the flag test is still emitted"
 else
   ok "a known subkind needs no dispatch"
@@ -3432,7 +3834,7 @@ else
 fi
 # A literal index into a length written in the source is decided at compile
 # time too, so the bound goes with the rest and the element is a displacement.
-if printf '%s' "$asm" | grep -q 'jae rt_boundsidx'; then
+if [ "$(printf '%s\n' "$asm" | bc_filter)" != "0" ]; then
   bad "a literal index into a known length needs no bound" "the check is still emitted"
 else
   ok "a literal index into a known length needs no bound"
@@ -3447,7 +3849,7 @@ loop i < 4
 out(a[3])
 EOF
 asmv=$("$WORD" build -asm "$p" 2>/dev/null | awk '/^fn__toplevel:/{f=1} f')
-if printf '%s' "$asmv" | grep -q 'jae rt_boundsidx'; then
+if [ "$(printf '%s\n' "$asmv" | bc_filter)" != "0" ]; then
   ok "a variable index still gets its bounds check"
 else
   bad "a variable index still gets its bounds check" "it was elided"

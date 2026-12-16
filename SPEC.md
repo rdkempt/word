@@ -1270,10 +1270,10 @@ avoids the duplicated increment that `continue` tends to need.
 ### 7.4 `return`
 
 `return expr` leaves the current function with `expr` as its result. A bare `return` in a function
-leaves with an unspecified value (don't read it), and is a **compile error inside a hook**, where
-`return` always has to carry a pass/fail answer (§8.2). `return` is legal inside a function, a hook,
-or at the top level (§8.1). **A function that reaches the end of its body without a `return` returns
-`0`.**
+returns `0`, the same as reaching the end of the body, and is a **compile error inside a hook**,
+where `return` always has to carry a pass/fail answer (§8.2). `return` is legal inside a function, a
+hook, or at the top level (§8.1). **A function that reaches the end of its body without a `return`
+returns `0`.**
 
 ---
 
@@ -1684,7 +1684,7 @@ names a line of its own source. The checks are:
       x = "ab"
   out(len(x))
 
-  x = mk()              // a word function's result is not tracked (§15)
+  x = mk()              // a word function's result is not tracked
   out(len(x))
 
   x = 3                 // nor is a copy of another name
@@ -1937,6 +1937,10 @@ This is where you look up `split`, and the list of builtins in §9 stays at 20 n
 ceiling of 25 I've set, because that's the list you have to know to read any program at all. A
 module function is one you look up when you need it.
 
+This document sometimes writes a module function with its module in front, `json.parse` or
+`fs.read`, to say where it lives. That's only how the text refers to it. A program calls it by its
+own name, `parse(...)` or `read(...)`, because `.` in code is the join operator (§3.3).
+
 ### 12.1 `fs`
 
 
@@ -1969,7 +1973,7 @@ file the way it reads a line: all at once, into the arena, and then it's a regio
 directory, an empty path included. Windows lists a directory by searching it (`FindFirstFileW`),
 since a directory there isn't a file you can open and read. A drive with no path, `dir("C:")`, lists
 that drive's current directory, the way Windows reads `C:x` as a file in it. On macOS `dir` answers
-`none` in 1.0.0, because that target's OS layer can't list a directory yet. The folder model of §11
+`none` in 1.0, because that target's OS layer can't list a directory yet. The folder model of §11
 is built on `dir`, so a `word` running on a Mac can't assemble a folder program. A build running
 anywhere else, for any target including macOS, isn't affected.
 
@@ -2142,10 +2146,10 @@ what makes "try one URL, fall back to another" work after a refused certificate.
 `net` library, carried as text in `compiler/word.w`) and compiled into any program that calls one of
 the verbs above, with no import to write, the same way `char()` needs no `import txt`. Being word
 source is what lets it run on more than one instruction set: it works on Linux (x86-64 and arm64)
-and on Windows. On macOS a program that calls it builds, but in 1.0.0 every verb answers `none`
+and on Windows. On macOS a program that calls it builds, but in 1.0 every verb answers `none`
 there, because the macOS OS layer doesn't map the socket calls yet. Only a program that calls a verb
 pays for it, and one that doesn't carries none of it: on Linux x86-64 a program that fetches is about
-425 KB, about 21 times one that doesn't, and takes about 90 ms to compile instead of about 5.
+405 KB, about 20 times one that doesn't, and takes about 50 ms to compile instead of about 2.
 
 DNS is an A-record query over UDP to the resolver the host names. On Linux and macOS that's the first
 `nameserver` line in `/etc/resolv.conf` that holds an IPv4 address, read the way glibc reads it: the
@@ -2235,7 +2239,7 @@ with `net: certificate not trusted for HOST` on stderr, and the fetch answers `n
 | 2 | The current time is within `notBefore`..`notAfter`. | every certificate, and the anchor |
 | 3 | Each certificate is signed by its issuer, over its `tbsCertificate` exactly as it arrived, with an algorithm this implements (RSA PKCS#1 v1.5, RSA-PSS or ECDSA, each over SHA-256/384/512), and the two `AlgorithmIdentifier`s (inside the signed bytes and outside them) agree. A link made with anything else, SHA-1 included, doesn't hold. The issuer is looked for among the certificates the peer sent, in any order and past any extraneous ones (RFC 8446 §4.4.2); only the leaf's position is fixed. | every link |
 | 4 | Every issuer carries `basicConstraints` with `cA TRUE`, and a `pathLenConstraint` leaving room for what is beneath it. | every certificate above the leaf, and the anchor |
-| 5 | A certificate that carries `keyUsage` must allow what the path uses it for: `keyCertSign` on an issuer, and `digitalSignature` on the leaf, whose key signs the handshake (RFC 8446 §4.4.2.2). A `keyUsage` with no bits in it is malformed, and the certificate is refused. | the leaf and every certificate above it |
+| 5 | A certificate that carries `keyUsage` must allow what the path uses it for: `keyCertSign` on an issuer, and `digitalSignature` on the leaf, whose key signs the handshake (RFC 8446 §4.4.2.2). A `keyUsage` with no bits in it is malformed, and the certificate is refused. | the leaf, every certificate above it, and the anchor |
 | 6 | A certificate carrying `extendedKeyUsage` must name `id-kp-serverAuth` (`1.3.6.1.5.5.7.3.1`). An absent EKU is unrestricted. | every certificate on the path that the peer sent |
 | 7 | A certificate carrying a critical extension outside the four this profile processes (`basicConstraints`, `keyUsage`, `subjectAltName`, `extendedKeyUsage`) is refused (RFC 5280 §4.2). So is one carrying `nameConstraints`, `policyConstraints` or `inhibitAnyPolicy`, critical or not, since this profile implements none of them. | every certificate on the path that the peer sent |
 | 8 | The path ends at the first certificate that chains to the OS trust store, verified under the stored key: either an anchor issued it, or it is an anchor the server sent back. An anchor's own signature isn't a link and is never checked, so the algorithm it was self-signed with doesn't matter (RFC 5280 §6.1.1). | the anchor |
@@ -2405,7 +2409,7 @@ being able to build for a target isn't the same as having run there, and `docs/S
 the table of what's been run where. Full handshakes against real servers run on Linux x86-64 and,
 natively, on Windows, where a `net` program cross-compiled to a PE fetches over HTTP and HTTPS the
 same way the Linux build does and reads its anchors from `ROOT`. On arm64 Linux it runs under
-qemu-user, and macOS has no `net` in 1.0.0.
+qemu-user, and macOS has no `net` in 1.0.
 
 ### 12.3 `json`
 
@@ -2871,14 +2875,60 @@ of the choices above.
   their argument, comparison, `.`, and printing. Arithmetic, indexing, `len` and comparison test
   inline, and `.`, `out` and `kind` test inside the runtime routine they call. An operand whose kind
   is known at compile time gets no test.
+
+  On x86-64 the inline test asks the usual answer first and leaves the rest out of line. Arithmetic
+  on operands the compiler couldn't classify is one test of whether both are integers, with the
+  integer instruction right behind it. Everything else they could be (the number checks, the float
+  arithmetic and the faults, in the order they've always been made) sits after the function's last
+  `ret`. A comparison with a literal or a local works the same way, and so do the map arm of a
+  subscript, the byte-backed arm of a load or a store into a region nothing is known about, and the
+  check that a subscript is a whole number. So `i + 1`, on an `i` that arrived as a parameter, is a
+  test, a branch that isn't taken and an `add`, where it used to walk about twenty instructions and
+  five branches to reach the `add`. The compiler, built with and without this and timed compiling
+  the same source, runs 6% faster with it. The arm64 backend makes every check in line.
 - **Line numbers at run time.** A fault (§10.2) gives a file and a line, and there's no table behind
-  that. A statement that can fault stores its line number into a global, `cur_line`, before it runs,
-  and a statement that can't fault stores nothing. After a call, the caller's line is stored again
-  only when something later in the same statement can fault, and a loop whose test can fault on a
-  later pass stores its line at the top of each pass. The fault handler reads `cur_line`, works out
-  which file of a folder program that line falls in, and prints `file:line`. Statements in the bundled
-  `net` library store nothing, so a fault inside it gives the line of the program that called the
-  verb. Both backends work the same way.
+  that. A statement that can fault stores its line number before it runs, and a statement that can't
+  fault stores nothing. A loop whose test can fault on a later pass stores its line at the top of
+  each pass. The fault handler reads the line, works out which file of a folder program it falls in,
+  and prints `file:line`. Statements in the bundled `net` library store nothing, so a fault inside it
+  gives the line of the program that called the verb.
+
+  Where the line is kept depends on the backend. On arm64 it's one global, `cur_line`, for the whole
+  program. A call leaves the callee's last line there, so after a call the caller's line is stored
+  again when something later in the same statement can fault.
+
+  On x86-64 each function keeps its line in its own stack frame, in a slot right under the frame
+  pointer. Nothing a callee does can change it, so nothing is stored again after a call. Those
+  second stores were 1,531 of the 13,775 line stores in the compiler's own code, and the stores that
+  are left are 7 bytes where a store to the global was 11. The compiler's binary is 3% smaller for it,
+  and the code it generates for itself runs 2.5% faster. A loop that calls a function on every pass
+  stores a line on every pass and gains more: `vecmath` runs 14% faster. The fault handler finds the
+  line through the frame pointer, however deep in the runtime the fault was raised, so the x86-64
+  runtime never changes `rbp` while anything that can fault is running, and `test_abi_regs.sh` holds
+  it to that. The stack guard in a prologue fires before the function has a line of its own, and
+  reports through the caller's frame, since the fault belongs to the call. While the bundled library
+  runs, the calling statement's line sits in `cur_line`, which the handler reads first.
+
+  The slot is one more word in every frame, and two things pay for it. A frame is as many 8-byte
+  slots as it needs and is no longer rounded up to 16 bytes. Nothing takes an aligned operand from
+  the stack, and a call's arguments are pushed a word at a time, so a frame never could count on its
+  alignment. And a local pinned to a register (below) no longer keeps a frame slot it never used.
+  Added up over the compiler's own functions, frames are 4% smaller than they were before the slot.
+  Where a function's first statement stores its line, the prologue pushes it, which takes the slot
+  and fills it in one instruction. What's left is a cost to a function with an even number of slots,
+  whose frame is 8 bytes bigger. The smallest recursive function had no frame at all, and on an
+  8 MB stack it now reaches about 258,000 levels where it reached 344,000.
+
+  On x86-64 a statement inside a loop that calls nothing keeps its line in a register instead:
+  `mov r9d, <line>`, which writes no memory. Each fault the statement can raise jumps through a stub
+  that stores `r9` into the frame's slot on its way to the fault routine. There's one stub for each
+  fault routine a function uses, after its last `ret`. The runtime uses `r9` too, so where one of
+  the statement's out-of-line paths calls a helper (float arithmetic, a comparison of regions, a map
+  read or write), that path stores the line first and loads `r9` again before it comes back. The
+  store was a quarter of the work in a loop whose body is a store and an add: `sieve` measures
+  28.6 ms with the register and 38.9 ms with the stores, and the compiler runs 2% faster. Outside a
+  loop a statement keeps the plain store. There the register only cost bytes: used everywhere, it
+  made the compiler's own binary 4% bigger and no faster.
 - **Running out of stack is a fault.** `stack exhausted` (§10.2) comes from a guard in every
   function's prologue: two instructions on x86-64 (`cmp rsp, stack_limit; jb rt_stack`), and the same
   compare on arm64. `stack_limit` is computed once at startup, as the entry stack pointer minus the
@@ -2904,8 +2954,13 @@ of the choices above.
   and an open-addressing index from a key's hash to a pair position. A lookup is a hash and a short
   probe, and `keys` reads the pair region at stride two, so insertion order needs no second structure.
   Writing an existing key overwrites it in place. A new key appends, and when the index is half full
-  it's rebuilt at double the size. Keys hash and compare through the same `bytepromote` path
-  everything else uses, so a key sliced out of a file matches the literal that spells it.
+  it's rebuilt at double the size. A key sliced out of a file is byte-backed, and it matches the
+  literal that spells it, because a byte hashes and compares as the word-backed element it stands
+  for. On x86-64 that happens where the key is, with nothing copied. The arm64 runtime makes a
+  word-backed copy of the key first (`bytepromote`), an allocation on every lookup that's never given
+  back. On x86-64 those copies were most of what a build held: every name in a source read from a
+  file is such a key, and compiling a program that fetches peaked at 77 MB with them and 29 MB
+  without.
 - **A join chain allocates once.** `x = a . b . c . d` is one call to `rt_joinn`, on both backends:
   it measures every part, allocates the result once, copies each part in, and writes an integer's
   digits straight into place. The parts are still evaluated left to right, but the joining happens
@@ -2921,6 +2976,12 @@ of the choices above.
   a region a unique local is about to overwrite, are both given back (§3.5). A region that's stored,
   aliased, or handed to a function that keeps it stays. The arm64 backend gives nothing back yet, so
   there every discarded temporary and every overwritten region stays in the arena (§15).
+
+  A join or an append of a byte-backed side and a word-backed one gives a word-backed region (§3.4).
+  On x86-64 the bytes are widened straight into the result, so `"line: " . s` with `s` read from a
+  file allocates only its answer, and an append of bytes onto a word-backed local still grows it in
+  place. The arm64 runtime makes a word-backed copy of the byte-backed side first and leaves it in
+  the arena.
 - **On x86-64, an unboxed double stays in the SSE domain.** An unboxed float local's slot is read and
   written with `movsd`, and it can be an SSE instruction's memory operand directly
   (`mulsd xmm0, [rbp-8]`), the same way a pooled float literal can. Routing it through a general
@@ -2938,13 +2999,23 @@ of the choices above.
   127-141 ms, a median of 133 ms against 142, and 127 ms for the program as written against 143.
   slicebench -3.0%, strbuild -3.3%, sortints -1.9%, mapbench +2.2%, strchain, mandelbrot and fib
   unchanged, and the binary 0.2% bigger. 32-byte alignment measured worse on every one of them.
+  On x86-64 a function's entry is aligned too, for the same reason, and to 32 bytes. `fib` is mostly
+  its own call and return, and it measured 7% slower on Windows after an unrelated change made the
+  runtime ahead of it two bytes shorter and moved its entry from offset 0 to offset 14 of its line.
+  With entries unaligned `fib` measures 6.7% slower on Linux and `sieve` 3.3%, and the rest stay
+  within 1%. Alignment narrows that spread without closing it: with the same instructions at sixteen
+  different offsets of a 64-byte line, `fib` ranges from 5.27 to 6.08 ms. At the four a 16-byte
+  boundary allows it takes 5.82, 6.01, 5.61 and 5.91 ms, which is why entries get 32: that keeps it
+  to the first and the third. Nothing else measured a difference between 16 and 32 for entries, and
+  the padding comes to 7 KB of the compiler's binary, 0.3%.
 - **On x86-64, a function's busiest locals live in registers.** In a function with a loop, up to five
   integer locals or parameters are pinned to the callee-saved registers `rbx` and `r12`-`r15` for the
   whole body, and up to eight raw-double float locals to `xmm8`-`xmm15`. A use inside a loop scores
   ten, times ten again for each further level of nesting, and a name has to score over 19 (two uses
   inside a loop, or one inside two) to be picked. A slot the dead-store rewind zeroes and the hidden
-  index of a `loop x in y` stay in the frame. The function saves the registers it uses and restores
-  them at every exit, so the calling convention doesn't change. Nothing else touches `xmm8`-`xmm15`,
+  index of a `loop x in y` stay in the frame, and a pinned local has no frame slot at all. The
+  function saves the registers it uses and restores them at every exit, so the calling convention
+  doesn't change. Nothing else touches `xmm8`-`xmm15`,
   the runtime included, and a Win64 call preserves them. I measured a bare counting loop at 36.4 ms
   pinned against 67.7 ms in the frame, with 29% fewer instructions, because the store and reload
   through a stack slot are part of the loop-carried dependency. Floats show it most: mandelbrot
@@ -2980,6 +3051,23 @@ of the choices above.
   bytes for a byte-backed region) even that costs more than it saves, so a short slice takes a tight
   countdown loop instead. That's the common case in a compiler or a scanner, where every token is a
   short slice. The arm64 runtime copies with plain load and store loops.
+- **On x86-64, an operand is used where it is.** An integer literal that fits is the instruction's
+  immediate (`add rax, 2`, `cmp rbx, 65`, `mov qword ptr [rax + rcx*8 + 8], 3`, `push 7`), and when
+  it has to be in a register it's loaded with a 32-bit `mov`, five bytes where `movabs` is ten. A
+  tag test reads the low byte (`test al, 1`). A call's argument that is a local is pushed from its
+  slot or its register, and `x = x + e` on a pinned local is done in its register. A literal shift,
+  and `&`, `|` or `^` with a literal, work on the tagged word without taking the tag off and putting
+  it back: `x >> 3` is `sar rax, 3` and `or rax, 1`. A computed subscript under a region that is a
+  local is evaluated first, so the region isn't parked on the stack across it. Each is a few bytes
+  and an instruction or two at a site, and there are tens of thousands of sites in the compiler.
+- **The runtime's own text is a byte a character.** The runtime a build embeds is written in
+  `compiler/word.w` as about 16,500 `asmput("...")` lines (§12.5). A string literal that is nothing
+  but the argument of `sys.asmput` goes into the literal pool byte-backed, a byte a character
+  instead of a word, and a run of such calls, one statement after another, becomes one call with the
+  lines joined by newlines. The emit buffer receives the same bytes in the same order, so no program
+  can tell. Those literals were 3.3 MB of `word`'s 5.4, at eight bytes a character, and they were
+  copied into place every time the compiler started: the binary is 2.3 MB now and starts in a third
+  of the time.
 
 ---
 
@@ -3142,7 +3230,7 @@ strains, or where the implementation doesn't yet do everything the model allows.
   RSA/ECDSA X.509 verification are the `net` library carried in `compiler/word.w` (§12.2). Unlike most
   entries here, this is a fork the language took. `https://` works from scratch on Linux and Windows.
   macOS is the next entry.
-- **No `net` on macOS in 1.0.0.** The macOS runtime's system-call shim has no socket calls yet, so on
+- **No `net` on macOS in 1.0.** The macOS runtime's system-call shim has no socket calls yet, so on
   macOS every `net` verb answers `none`. The TLS code itself is the same on every target. What's
   missing is the socket layer underneath it.
 - **The literal pool is writable memory.** The pool is mapped read-write at its fixed address (§14),
@@ -3153,7 +3241,9 @@ strains, or where the implementation doesn't yet do everything the model allows.
 - **The arm64 backend does less.** Programs mean the same on both backends, but the arm64 one (Linux
   arm64 and macOS) has none of the x86-64 memory and speed work yet: it gives back no temporaries and
   no overwritten regions (§3.5, §14), it boxes every float result, it pins no locals to registers, and
-  it doesn't hoist `len` or drop bounds checks (§7.2). Some loops use far more memory there. The float
+  it doesn't hoist `len` or drop bounds checks (§7.2). It stores a line for every statement that can
+  fault and again after a call, makes every kind check in line, and copies a byte-backed map key or
+  join operand before it reads it (§14). Some loops use far more memory there. The float
   loop `acc = acc + x * 1.5`, run five million times in a function, keeps one box on x86-64 and 480 MB
   on arm64, and `len(copy(s, 0, 10000))` two thousand times keeps nothing on x86-64 and 160 MB on
   arm64.
@@ -3235,4 +3325,4 @@ strains, or where the implementation doesn't yet do everything the model allows.
   are a **tree-sitter grammar** (the TextMate one is generated from `builtin_arity`, which keeps it
   current but doesn't make it a parser) and an incremental server that doesn't re-run the compiler on
   every keystroke. Neither is needed until a file is big enough for the difference to be felt, and
-  `compiler/word.w` at about 39,000 lines is not.
+  `compiler/word.w` at about 41,000 lines is not.

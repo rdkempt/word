@@ -176,6 +176,73 @@ PATCHES = [
      "    if !is_gpr_home(h) || true\n"
      "        return 0\n"),
 
+    # `x = x + e` on a pinned local, updated in its register.
+    ("pinned accumulate",
+     "acc_home(cg, name)\n"
+     "    h = env_lookup(cg, name)\n"
+     "    if is_gpr_home(h)\n"
+     "        return h\n",
+     "acc_home(cg, name)\n"
+     "    h = env_lookup(cg, name)\n"
+     "    if is_gpr_home(h) && false\n"
+     "        return h\n"),
+
+    # Arithmetic on operands that may not be integers: the both-integers test
+    # first, with the checks and the float paths out of line. Pinned off, the
+    # in-line sequence that makes every check first is emitted instead.
+    ("integer fast path",
+     "    if (lk == 0 || lk == 2) && (rk == 0 || rk == 2) && (lk != 0 || rk != 0)\n"
+     "        slow = new_label(cg)\n",
+     "    if (lk == 0 || lk == 2) && (rk == 0 || rk == 2) && (lk != 0 || rk != 0) && false\n"
+     "        slow = new_label(cg)\n"),
+
+    # A statement's line kept in r9 inside a loop, instead of stored.
+    ("line register",
+     "            if (cg[69] > 0 || s[0] == 7) && lnr_stmt(cg, s) == 1\n",
+     "            if (cg[69] > 0 || s[0] == 7) && lnr_stmt(cg, s) == 1 && false\n"),
+
+    # An integer literal stored through an index as an immediate.
+    ("immediate store",
+     "    if vleaf && valexpr[0] == 11\n"
+     "        vimm = int_imm(valexpr, 1)\n",
+     "    if vleaf && valexpr[0] == 11 && false\n"
+     "        vimm = int_imm(valexpr, 1)\n"),
+
+    # A comparison against a literal, or against a local in its home, with an
+    # operand the compiler couldn't classify.
+    ("literal compare",
+     "        if cond[3][0] == 11 && !(clk == 0 && crk == 0)\n",
+     "        if cond[3][0] == 11 && !(clk == 0 && crk == 0) && false\n"),
+    ("home compare",
+     "        if cond[3][0] == 13 && !is_float_local(cg, cond[3][1]) && is_u32_local(cg, cond[3][1]) == 0 && !(clk == 0 && crk == 0)\n",
+     "        if cond[3][0] == 13 && !is_float_local(cg, cond[3][1]) && is_u32_local(cg, cond[3][1]) == 0 && !(clk == 0 && crk == 0) && false\n"),
+
+    # A call's leaf argument pushed from its home or as an immediate.
+    ("direct push",
+     "    if !is_leaf_operand(cg, e) || e[0] == 12\n"
+     "        return 0\n"
+     "    if e[0] == 11\n"
+     "        k = int_imm(e, 1)\n",
+     "    if !is_leaf_operand(cg, e) || e[0] == 12 || true\n"
+     "        return 0\n"
+     "    if e[0] == 11\n"
+     "        k = int_imm(e, 1)\n"),
+
+    # A computed subscript evaluated ahead of a leaf region, with no spill.
+    ("subscript first",
+     "idx_leaf_base(cg, e)\n"
+     "    return is_leaf_operand(cg, e)\n",
+     "idx_leaf_base(cg, e)\n"
+     "    return is_leaf_operand(cg, e) && false\n"),
+
+    # A literal shift, and a bitwise operator with a small literal, on the
+    # tagged word.
+    ("tagged shift and bitwise",
+     "tagged_forms()\n"
+     "    return 1\n",
+     "tagged_forms()\n"
+     "    return 0\n"),
+
     # A pinned local compared in its own register rather than copied to rax.
     ("pinned compare",
      "            if is_gpr_home(h)\n"

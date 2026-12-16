@@ -103,3 +103,92 @@ if bad:
     raise SystemExit(1)
 print("test_abi_regs: PASS (%d lines; no runtime function clobbers rbx/r12-r15 or x19-x28)" % lines)
 PYEOF
+
+# The x86-64 runtime also leaves rbp alone. A function keeps the line of its
+# running statement in its own frame, and a fault finds that frame through rbp
+# from however deep in the runtime it was raised (SPEC 14). So a runtime
+# routine that changed rbp would send a fault raised below it to read its line
+# out of whatever rbp then pointed at.
+#
+# Two things do change it. rt_stack steps back to the caller's frame, on its
+# way to a fault that belongs to the caller. And on Windows the shims that
+# realign the stack around a Win32 call keep the entry rsp in it: w_syscall,
+# w_argptr and two blocks of rt_init. Those are safe as long as nothing that
+# can fault runs while they hold it, so that's checked too: no `w_` routine
+# may reach an `rt_` one, and rt_init may not between taking rbp and giving
+# it back.
+#
+# This reads more of the runtime than the probe above reaches (the file
+# writer, the sys pieces, the sockets and the Windows layer): the compiler
+# itself, a program that fetches, and the probe's own gates, each built for
+# Linux and for Windows.
+cat > "$tmp/probe.w" <<'WEOF'
+import fs
+import json
+f = 1.5
+out(f)
+out(len(read("/etc/hostname")))
+out(in())
+o = {k: 1}
+o["k"] = len(keys(o)) + len(array(1))
+out(has(o, "k"))
+out(stringify(parse(stringify(o))))
+WEOF
+n=0
+for f in compiler/word.w examples/https/https.w "$tmp/probe.w"; do
+  n=$((n+1))
+  ./word build -asm "$f" > "$tmp/$n.lin.s"
+  ./word build -win -asm "$f" > "$tmp/$n.win.s"
+done
+
+python3 - "$tmp"/*.lin.s "$tmp"/*.win.s <<'PYEOF'
+import re, sys
+
+WRITE = re.compile(r'^(\w+)\s+(rbp|ebp|bp|bpl)\s*(,|$)')
+REACH = re.compile(r'^(call|jmp|j[a-z]+)\s+rt_')
+bad = []
+total = 0
+for path in sys.argv[1:]:
+    win = path.endswith('.win.s')
+    lines = open(path).read().split('\n')
+    try:
+        s = next(i for i, l in enumerate(lines) if l.startswith('rt_init:'))
+        e = next(i for i in range(s, len(lines)) if lines[i].startswith('fn_'))
+    except StopIteration:
+        bad.append("%s: no runtime found in the assembly" % path)
+        continue
+    total += e - s
+    fn = None
+    held = False
+    for ln in range(s, e):
+        t = lines[ln].split('#')[0].strip()
+        if not t or t.startswith('.'):
+            continue
+        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*):', t)
+        if m:
+            fn = m.group(1); held = False; continue
+        where = "%s:%d  %s" % (path, ln + 1, fn)
+        w = WRITE.match(t)
+        if w and w.group(1) not in ('cmp', 'test', 'push'):
+            if fn == 'rt_stack' and t == 'mov rbp, [rbp]':
+                continue
+            if win and fn in ('w_syscall', 'w_argptr', 'rt_init'):
+                held = w.group(1) != 'pop'
+                continue
+            bad.append("%s changes rbp  ->  %s" % (where, t))
+        elif REACH.match(t):
+            if win and fn is not None and fn.startswith('w_'):
+                bad.append("%s reaches the runtime from the Windows layer  ->  %s" % (where, t))
+            elif held:
+                bad.append("%s reaches the runtime while it holds rbp  ->  %s" % (where, t))
+
+if total < 30000:
+    print("test_abi_regs: FAIL (scraped only %d lines of runtime for the rbp check)" % total)
+    raise SystemExit(1)
+if bad:
+    print("test_abi_regs: FAIL -- rbp isn't the running function's frame in %d place(s)" % len(bad))
+    for b in bad:
+        print("  " + b)
+    raise SystemExit(1)
+print("test_abi_regs: PASS (%d lines; the x86-64 runtime leaves rbp alone)" % total)
+PYEOF

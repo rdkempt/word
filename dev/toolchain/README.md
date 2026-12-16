@@ -209,10 +209,27 @@ native `word.exe` on Windows.
 - `a64_lang/` + `test_a64_lang.sh`: the arm64 code generator, checked against the x86-64 one. word
   builds each program in `a64_lang/` for both targets, and the two runs have to print the same bytes
   and exit the same way. The oracle is the other backend, so a new program there is a new test on
-  both targets at once. It also checks that net programs (`get`, `post`, `head`) build for arm64. 52
-  programs.
+  both targets at once. It also checks that net programs (`get`, `post`, `head`) build for arm64, and
+  that a fault reads the same on both, down to its line: 33 of the programs fault inside a loop, on
+  each path the x86-64 line register takes (SPEC 14), and 23 fault in a statement that has made a
+  call or on the far side of one, where x86-64 keeps each function's line in its own frame. arm64
+  stores every line in one global the plain way, which makes it the oracle for both. 119 programs,
+  and `fault_lines.sh` for arm64.
+- `gen_fault_lines.py` + `fault_lines.sh`: a fault names its own statement's line whatever ran
+  before it, on generated programs. The generator writes a program in which any one of a few dozen
+  statements can be made to fault by the number it reads, among calls, loops, loop tests, contract
+  hooks and a recursion, and lists the line of each. The script runs the program once for each and
+  wants exit 70 and that line. The generator knows where it put each fault, so there's no expected
+  output. It's not a suite of its own: `test_lang.sh` runs 12 programs for the host (about 380
+  faults, and 5 programs natively on Windows), and `test_a64_lang.sh` runs 6 on arm64. For a soak,
+  `sh dev/toolchain/fault_lines.sh 2000`.
 - `test_abi_regs.sh`: no runtime function may clobber a callee-saved register (`rbx`, `r12`-`r15`,
-  `x19`-`x28`), on either target. It reads what `dump_runtime.sh` prints right now.
+  `x19`-`x28`), on either target. It reads what `dump_runtime.sh` prints right now. On x86-64 the
+  runtime also has to leave `rbp` alone, because a fault finds its line through the running
+  function's frame (SPEC 14). That's checked on more of the runtime than the dump holds: the
+  compiler itself, a program that fetches and the dump's probe, each built for Linux and for Windows.
+  Only `rt_stack` may change `rbp`, and the Windows shims that hold the entry `rsp` in it around a
+  Win32 call, which may reach no runtime routine while they do.
 - `test_elf.sh`: the ELF container, the counterpart of `test_win_pe.sh`'s header checks: three
   `PT_LOAD` segments (R-X, R--, RW-) in ascending `p_vaddr`, each aligned to 4096 and none both
   writable and executable, and a `PT_GNU_STACK` that's readable and writable and not executable.
@@ -267,7 +284,7 @@ native `word.exe` on Windows.
   verifiers. This puts each case to the word verifier, to `openssl verify -purpose sslserver` and to
   Go's `crypto/x509` on the same fixture bytes, and fails if any of the three disagrees with the
   expected verdict. Go is there because openssl is the implementation a hand-written verifier is
-  most likely to have been read from, and Go's PKIX code shares no history with it. 60 cases: 59
+  most likely to have been read from, and Go's PKIX code shares no history with it. 67 cases: 66
   three-way verdicts (the six divergences are the eleven cases D1 to D11) and a check that every
   anchor in the host's trust store parses. It needs no root, no socket and no change to the trust
   store, which is what lets it carry a wide matrix where `test_tls_reject.sh` carries the end-to-end
@@ -418,7 +435,7 @@ verdict, and the JSON and DNS/HTTP drivers exit 1 when an answer is wrong.
   part most likely to be subtly wrong, and a unit test would never see it) and makes 53 checks: an
   unsaved edit is what gets compiled, a diagnostic lands on the right identifier and in the right
   sibling file, renaming a parameter doesn't escape its own function, `import` offers exactly the
-  closed module list, and more. Four of them run against `compiler/word.w` (about 39,000 lines
+  closed module list, and more. Four of them run against `compiler/word.w` (about 41,000 lines
   without the net library it carries, the largest word program there is): it compiles clean through
   the server, and an error typed into the buffer is found without the file on disk being touched.
   Last, `test_outline.js` checks the one thing the server decides for itself, what a definition is,
@@ -526,7 +543,7 @@ macOS at ten times it with a one-minute minimum. Three rules keep that down:
 - `ci.yml`, `macos.yml` and `windows.yml` take `push` only on `main`. Otherwise a branch with an
   open pull request would run each of them twice for one commit, once for the push and once for the
   pull request. Every other branch is covered by its pull request, once it isn't a draft.
-- Every job has a `timeout-minutes`: 25 for `ci.yml`, 15 for each `macos.yml` job and for
+- Every job has a `timeout-minutes`: 40 for `ci.yml`, 15 for each `macos.yml` job and for
   `windows.yml`'s cross-build, and 30 for the native Windows job, the benchmarks and the release.
   Without one, a stuck job runs to the six-hour default.
 - `ci.yml`, `macos.yml` and `windows.yml` each have a `concurrency` group, so pushing to a pull
@@ -541,7 +558,7 @@ image word writes, which is signed ad hoc and loaded by dyld with no dylibs. A d
 doesn't pay for an Apple Silicon runner. Its Apple Silicon job also runs the crypto vectors, the
 socket test and a local TLS handshake, which depend on files the filter doesn't list
 (`test_crypto_w.sh`, `crypto_w/`, `test_sockets.sh`, `socket_test.w`, `netlib_cat.py` and
-`dev/benchmarks/netserve.py`), and net isn't available on macOS in 1.0.0, so the socket test and
+`dev/benchmarks/netserve.py`), and net isn't available on macOS in 1.0, so the socket test and
 the handshake can't pass there yet. Start it by hand from the Actions tab when you want it anyway.
 
 ## Running the checks

@@ -2087,11 +2087,11 @@ mov qword ptr [rdi+rcx*8], 0
 mov qword ptr [rdi], 0
 mov qword ptr [rip+ca_count], 0
 mov qword ptr [rip+ca_loaded], 1
-mov qword ptr [rip+cur_line], 10
-mov qword ptr [rip+cur_line], 11
-mov qword ptr [rip+cur_line], 6
-mov qword ptr [rip+cur_line], 7
-mov qword ptr [rip+cur_line], 8
+mov dword ptr [rbp - 8], 10
+mov dword ptr [rbp - 8], 11
+mov dword ptr [rbp - 8], 6
+mov dword ptr [rbp - 8], 7
+mov dword ptr [rbp - 8], 8
 mov qword ptr [rip+dec_taglen], r10
 mov qword ptr [rip+e_init], 1
 mov qword ptr [rip+flen], 0
@@ -2481,7 +2481,7 @@ mov rdi, [rdi+rcx]
 mov rdi, [rdi]
 mov rdi, [rip+cert_msg_ptr]
 mov rdi, [rip+conn_fd]
-mov rdi, [rip+cur_line]
+mov rax, [rip+cur_line]
 mov rdi, [rip+ev_r]
 mov rdi, [rip+ev_s]
 mov rdi, [rip+hg_host]

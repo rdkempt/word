@@ -29,7 +29,7 @@ Every defence here names the test that holds it.
 | DNS and HTTP responses | `test_fuzz_net.sh`: 22 seed answers and responses, truncated, corrupted and stretched into about 5,500 cases | a resolver's or a server's reply read past its end, before any certificate is involved |
 | JSON parser | `test_fuzz_json.sh`: seed documents, truncations, byte corruptions and structural abuse | a malformed payload that faults, hangs, or doesn't survive the round trip |
 | Chain verification | `test_tls_reject.sh`: 12 chains that must be refused, 6 positive controls, each served by openssl's `s_server` | a non-CA certificate signing another, an expired or not yet valid certificate, a name mismatch, a pathlen violation, an unprocessed critical extension, a `clientAuth`-only leaf, a leaf whose `keyUsage` doesn't allow signing |
-| The X.509 profile, compared | `test_x509_profile.sh`: every rule of SPEC §12.2's profile and each of its six divergences, put to word, openssl and Go's `crypto/x509` on the same bytes, and a count of the host's own trust store (60 cases in all) | a verifier that's right about signatures and wrong about what a certificate is allowed to do |
+| The X.509 profile, compared | `test_x509_profile.sh`: every rule of SPEC §12.2's profile and each of its six divergences, put to word, openssl and Go's `crypto/x509` on the same bytes, and a count of the host's own trust store (67 cases in all) | a verifier that's right about signatures and wrong about what a certificate is allowed to do |
 | Network bounds | `test_net_limits.sh`: peers that never answer, stall, trickle or never stop sending; a body short of its declared length; a head that never ends; a 16 MiB chunked body under a memory cap; ServerHellos and HelloRetryRequests the client has to refuse; a thirty-digit `Content-Length`; URLs that try to carry a header | a fetch with no deadline or ceiling, a truncated body passed off as whole, or a handshake the client should have refused |
 | Where the resolver and the anchors come from | `test_win_netconf.sh`, natively on Windows: the resolver against `Get-DnsClientServerAddress`, `localhost` fetched from a loopback server, and all seven Unix paths planted at the root of a `subst` drive. `test_dns_conf.sh`: `resolv.conf` parsing, and a resolver of its own that must never hear of `localhost` | a Windows program taking its resolver or its whole trust store from a file any signed-in user can create, or a lookup of `localhost` sent to a DNS server |
 | The ELF word writes | `test_elf.sh`: W^X `PT_LOAD` segments and a non-executable `PT_GNU_STACK`, on both instruction sets and on the committed seed | a writable and executable segment, or a stack permission left to the loader's default |
@@ -64,7 +64,7 @@ Every defence here names the test that holds it.
   Windows x86-64 (PE) and macOS on Apple Silicon (Mach-O). `test_elf.sh` checks the ELF's
   mitigations on both instruction sets, `test_win_pe.sh` the PE's, and `test_macho.sh` the Mach-O's
   segment permissions. Linux x86-64 has the most testing behind it, because that's what the test
-  machines run, and Windows is tested natively (§10). On macOS, `net` doesn't work in 1.0.0 (§10).
+  machines run, and Windows is tested natively (§10). On macOS, `net` doesn't work in 1.0 (§10).
 
 ## 2. Memory model
 
@@ -313,17 +313,17 @@ that calls `get`, `post`, `put`, `delete` or `head`.
   it, so the refusal happens at the link, where the security property is. That matters because
   `net_load_roots` keeps only what parses, and an anchor that didn't parse would simply be missing.
   On Windows, whose ROOT store is small, the oldest anchors are self-signed with SHA-1, MD5 or MD2:
-  19 of the 53 anchors on the machine I measured, including `GlobalSign Root CA`, three DigiCert
-  roots and `AAA Certificate Services`. `https://example.com/` and `https://cloudflare.com/` need
+  about 20 of the 50 or so anchors on the machine I measured, including `GlobalSign Root CA`, three
+  DigiCert roots and `AAA Certificate Services`. `https://example.com/` and `https://cloudflare.com/` need
   them there, where Linux's PEM bundle has a newer self-signed root for the same chains.
 
-  On an anchor, word checks `cA TRUE`, the validity dates and the `pathLenConstraint` (SPEC §12.2
-  rules 2 and 4). It doesn't check the self-signature, the `keyUsage`, the `extendedKeyUsage` or
-  the critical extensions. Two things follow. An anchor whose `keyUsage` leaves out `keyCertSign`
-  still anchors a chain, where openssl and Go refuse it; that's a place word accepts more than they
-  do, and `test_x509_profile.sh` has no case for it yet. And an anchor with no `basicConstraints`
-  (an old version 1 root, say) parses but can never anchor anything, and nothing reports it. On the
-  Windows machine I measured, 6 of the 56 anchors in ROOT were like that. The Linux bundle had none.
+  On an anchor, word checks `cA TRUE`, the validity dates, the `pathLenConstraint` and, like openssl
+  and Go, a `keyUsage` (if it has one) that allows `keyCertSign` when the anchor issued a
+  certificate on the path (SPEC §12.2 rules 2, 4 and 5). It doesn't check the self-signature, the
+  `extendedKeyUsage` or the critical extensions. An anchor with no `basicConstraints` (an old
+  version 1 root, say) parses but can never anchor anything, and nothing reports it. On the Windows
+  machine I measured, about half a dozen of the 50 or so anchors in ROOT were like that. The Linux
+  bundle had none.
 
   Some certificates still don't parse at all: one whose own key isn't RSA, P-256, P-384, P-521 or
   Ed25519 (an Ed448 or brainpool key, say). As the leaf, such a certificate fails the handshake.
@@ -343,7 +343,7 @@ that calls `get`, `post`, `put`, `delete` or `head`.
   still verifies at its default security level. In the sixth, word accepts what openssl refuses: a
   certificate in the trust store is an anchor whether or not it's self-signed, as it is for Go,
   where openssl wants `-partial_chain`. `dev/toolchain/test_x509_profile.sh` puts every rule and
-  every divergence to word, to openssl and to Go's `crypto/x509` on the same bytes, 60 cases in all,
+  every divergence to word, to openssl and to Go's `crypto/x509` on the same bytes, 67 cases in all,
   and fails if any of the three gives a different verdict from the one recorded for it. Go is there
   because openssl is the implementation a hand-written verifier is most likely to have learned
   from, and Go's PKIX code shares no history with it, so a case all three agree on is one that three
@@ -651,7 +651,7 @@ fail as data and don't crash the program.
   anchors come from (a PEM file on Linux and macOS, read with `read` and parsed in word; the Crypt32
   ROOT store on Windows, through `cacerts()`, SPEC §12.5), and where the resolver comes from
   (`/etc/resolv.conf` on Linux and macOS; `GetNetworkParams` on Windows, through `nameservers()`). On
-  Windows neither is ever looked for in a file (§5). On macOS, `net` doesn't work in 1.0.0: the macOS
+  Windows neither is ever looked for in a file (§5). On macOS, `net` doesn't work in 1.0: the macOS
   OS layer maps no socket calls yet, so every `net` verb answers `none` there.
 
   What's executed on each target is a different question from what's shared, and the table below
@@ -663,7 +663,7 @@ fail as data and don't crash the program.
   |---|---|---|---|---|
   | Linux x86-64 | natively (`ci.yml`) | yes | yes | yes: local ECDSA and RSA servers, 12 must-reject chains, 12 live public hosts, the top 100 domains |
   | Linux AArch64 | under qemu-user (`ci.yml`) | yes | yes (loopback) | yes, under qemu-user: `test_tls_a64.sh` runs both suites, all three groups (two through a HelloRetryRequest), RSA and ECDSA leaves, a CertificateRequest answered with an empty Certificate, and the refusals; with verification on, chains under a local root, directly and through an intermediate, and a name that doesn't match |
-  | macOS Apple Silicon | a `macos-14` runner (`macos.yml`) | in `macos.yml`, but never run | no: not in 1.0.0 | no: every `net` verb answers `none` in 1.0.0 |
+  | macOS Apple Silicon | a `macos-14` runner (`macos.yml`) | in `macos.yml`, but never run | no: not in 1.0 | no: every `net` verb answers `none` in 1.0 |
   | Windows x86-64 | natively, on a `windows-latest` runner (`windows.yml`) | yes, natively | yes, natively | yes: a live fetch through the ROOT store and the top 100 domains, both gating; every `net` verb against a local TLS server; the whole profile against openssl and Go; 12 live public hosts, informational |
 
   The results above come from running the same suites the workflows run on my own machines: in WSL
@@ -682,8 +682,10 @@ fail as data and don't crash the program.
   clock, the random source, a socket fetch and the ROOT store. It also runs the crypto known
   answers, the socket primitives, every `net` verb against local servers, the network-bounds and
   X.509 profile suites, all three decoder fuzzers (at a quarter of the Linux inputs), live HTTPS
-  through ROOT, the suite that shows the resolver and the trust store come from Windows and not from
-  the drive root, and `test_lang.sh`, `test_gaps.sh`, `test_guarantees.sh` and `test_alias.sh`. A
+  through ROOT, the top 100 domains, the suite that shows the resolver and the trust store come from
+  Windows and not from the drive root, the bundled net library suite (`test_net_w.sh`), the
+  documentation's examples, and `test_lang.sh`, `test_gaps.sh`, `test_guarantees.sh`,
+  `test_alias.sh`, `test_txt.sh` and `test_output.sh`. A
   structural check of a cross-built PE can't tell you `setsockopt` accepted the option numbers it
   was handed, and running the suite natively can. `timeout()` puts a working deadline on every
   socket, and the run-time faults SPEC §10.2 promises as `file:line: message` with exit 70 arrive
@@ -693,8 +695,7 @@ fail as data and don't crash the program.
     for `kind()`'s answers and the four singleton names because they're handed out from the pool's
     runtime copy (`litfix`) instead of from the image, which under a PE with `HIGH_ENTROPY_VA` sits
     around `0x7ff6_0000_0000`, above the pool, where the guard wouldn't see them. `test_txt.sh` has
-    the case (`k = kind(1)`, then `k[0] = 65`), but `windows.yml` doesn't run `test_txt.sh`, so on
-    Windows it's checked by hand; I checked it natively for this release.
+    the case (`k = kind(1)`, then `k[0] = 65`), and `windows.yml` runs `test_txt.sh` natively.
   - **`stack exhausted`** is `cmp rsp, stack_limit; jb rt_stack` in every function prologue, and the
     same two instructions in `rt_eq` and on `rt_order`'s element path, where they report
     `comparison nests too deeply (a cycle?)` instead: a structure with no end, not the program's own
@@ -716,7 +717,6 @@ fail as data and don't crash the program.
 | `reset()` and dangling references (§4) | Use after free | Low to medium | Documented as unsafe. A loop that fetches without end needs it to stay inside its memory (SPEC §12.2), which brings it into ordinary programs, and the net library's 20 windows of its own are trusted code no test checks directly. |
 | Exploit mitigations (§4) | Hardening | Low | Heap ASLR and W^X on every target; the PE sets NX and ASLR, has a relocation directory, gates its imports and carries a checksum. The literal pool is writable at a fixed address, and the Linux ELF isn't position-independent. |
 | Compiler on untrusted source (§6) | Denial of service | Low to medium | The front end is fuzzed (`test_fuzz_frontend.sh`) and not audited. You normally compile your own code. |
-| A trust anchor's `keyUsage` isn't read (§5) | Auth, narrow | Low | An anchor whose `keyUsage` leaves out `keyCertSign` still anchors a chain; openssl and Go refuse it. `test_x509_profile.sh` has no case for it yet. |
 | Certificates the decoder can't parse (§5) | Reach | Low | An Ed448 or brainpool key doesn't parse. As the leaf it fails the handshake even with `insecure`, and in the trust store the anchor is lost. |
 | DNS follows the host (§5) | Redirection | Low | A hostile resolver can steer a connection but can't forge the certificate at the end of it. A host with only IPv6 resolvers sends every lookup to 1.1.1.1. |
 | Wrapping bitwise results (§8) | Correctness | Low | A shift wraps its result; a correctness issue, not a memory-safety one. |
