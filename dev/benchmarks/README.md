@@ -48,9 +48,10 @@ loop miscompiled into running no times would be fast and flat, which is the shap
 read for. Without these checks, a program that faulted straight away would go onto the page as a
 small, flat row. Any of them makes the script exit 1 and stops the same job. `bench.yml` sends both
 scripts' stdout to `compilespeed.txt` and `scaling.txt`, so each failure is also written to stderr,
-where the job log shows it, with the start of the compiler's complaint when a build failed. A
-comparison toolchain `compilespeed.sh` can't find is skipped, as in `bench.sh`, and one that's
-installed and fails is a failure.
+where the job log shows it, with the start of the compiler's complaint when a build failed, and the
+end of a long one too, since a compiler that crashes says why last. A comparison toolchain
+`compilespeed.sh` can't find is skipped, as in `bench.sh`, and one that's installed and fails is a
+failure.
 
 ### What each row carries
 
@@ -133,6 +134,10 @@ The rules the suite follows so the numbers mean something:
   appends a unique comment to force a real compile of the package while the standard library's cache
   stays warm. `bench.sh` builds each Go program once before the timed build, so its `build_ms` column
   understates a truly cold build.
+- `compilespeed.sh` runs `rustc` with `RUST_MIN_STACK` raised to 256 MiB. At its default, rustc
+  1.100 overflows its own stack on 4,000 functions that each call the one before: it stops with
+  SIGSEGV, calls that a bug of its own and names the setting. It builds the file from 32 MiB up and
+  takes the same time whatever the size, so the row is still how fast rustc is.
 - Rust and Go put their own runtime and standard library into every binary, debug info included,
   which is most of their size. C and C++ link the shared libc (and libstdc++). `word` links nothing
   at all.

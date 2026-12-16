@@ -456,7 +456,10 @@ verdict, and the JSON and DNS/HTTP drivers exit 1 when an answer is wrong.
   row's label. A setup that can't start is held to being a skip, and the revision line to what the
   tree is, clean or with the changed files named. `compilespeed.sh` and `scaling.sh` are held to the
   same contract through a stand-in word that swaps in a fixture program, stand-in comparison
-  compilers on `PATH`, and a scratch `compiler/word.w`. It needs a C compiler and git.
+  compilers on `PATH`, and a scratch `compiler/word.w`. Two of those stand-ins are a rustc that
+  builds only when it's been handed the stack the real one needs for the compile-speed input, and
+  one whose reason for failing is the last of twenty-two lines, which the log has to show. It needs
+  a C compiler and git.
 
 ## Tools
 

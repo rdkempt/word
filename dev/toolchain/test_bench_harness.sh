@@ -229,6 +229,38 @@ if [ "$rc" = 1 ] && [ "$(cs_label rust)" = "BUILD FAILED" ] && cs_measured go &&
    && said "compilespeed.sh: rust: BUILD FAILED" && said "error: this rustc builds nothing"; then
   ok "a toolchain that is installed and fails [rust: $(cs_label rust)], its complaint on stderr"
 else bad "a toolchain that is installed and fails" "rc=$rc, rust [$(cs_label rust)]: $(tr '\n' '|' < "$tmp/err")"; fi
+# rustc takes more stack than its default to build this input (compilespeed.sh
+# says why), so the script has to hand it some. This stand-in builds only when
+# it has been given the 32 MiB the real one needs, and dies the way the real
+# one does when it hasn't.
+mkdir "$tmp/cc-stackrust" "$tmp/cc-longrust"
+cat > "$tmp/cc-stackrust/rustc" <<'EOF'
+#!/bin/sh
+if [ "${RUST_MIN_STACK:-0}" -lt 33554432 ]; then
+  echo "error: rustc interrupted by SIGSEGV, printing backtrace" >&2
+  exit 139
+fi
+while [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done
+echo built > "$2"
+EOF
+# A compiler that crashes says why last, under its backtrace, so a long
+# complaint is shown from both ends. This one's reason is its twenty-second
+# line.
+cat > "$tmp/cc-longrust/rustc" <<'EOF'
+#!/bin/sh
+echo "error: this rustc crashed" >&2
+i=0; while [ $i -lt 20 ]; do echo "  frame $i" >&2; i=$((i + 1)); done
+echo "help: and this is why" >&2
+exit 139
+EOF
+chmod +x "$tmp/cc-stackrust/rustc" "$tmp/cc-longrust/rustc"
+compilespeed "$WORD" "$tmp/cc-stackrust:$tmp/cc-ok:$PATH"
+if [ "$rc" = 0 ] && cs_measured rust; then ok "rustc is given the stack this input takes"
+else bad "rustc is given the stack this input takes" "rc=$rc, rust [$(cs_label rust)]: $(tr '\n' '|' < "$tmp/err")"; fi
+compilespeed "$WORD" "$tmp/cc-longrust:$tmp/cc-ok:$PATH"
+if [ "$rc" = 1 ] && said "error: this rustc crashed" && said "help: and this is why" && ! said "frame 10"; then
+  ok "a long complaint is shown from both ends, not just its first lines"
+else bad "a long complaint is shown from both ends" "rc=$rc: $(tr '\n' '|' < "$tmp/err")"; fi
 compilespeed "$tmp/word-buildfail" "$tmp/cc-ok:$PATH"
 if [ "$rc" = 1 ] && [ "$(cs_label word)" = "BUILD FAILED" ] && [ "$(cs_label word.w)" = "BUILD FAILED" ] \
    && cs_measured c && said "compilespeed.sh: word: BUILD FAILED"; then ok "a word that cannot build"

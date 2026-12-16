@@ -25,12 +25,19 @@ have() { command -v "$1" >/dev/null 2>&1; }
 millis() { s=$(date +%s%N); "$@" >/dev/null 2>"$tmp/err"; rc=$?; e=$(date +%s%N)
            echo $(( (e - s) / 1000000 )); return $rc; }
 # build_failed <name> <lines>: the row a build gets when it failed. It fails the
-# run, and goes to stderr too with the start of the compiler's error: the source
-# it was given is deleted with $tmp, so that's all the log will have.
+# run, and goes to stderr too with the start of the compiler's error and, when
+# there's more of it, the end: the source it was given is deleted with $tmp, so
+# that's all the log will have. A compiler that crashes says why last, under
+# its backtrace. When rustc ran out of stack here, "rustc unexpectedly
+# overflowed its stack" and the setting that cures it were lines 19 to 22 of
+# 23, and the first three were all the log showed.
 failed=""
 build_failed() {
     printf "%-8s %10s   BUILD FAILED\n" "$1" "$2"
-    { echo "compilespeed.sh: $1: BUILD FAILED"; head -3 "$tmp/err" | sed 's/^/    /'; } >&2
+    { echo "compilespeed.sh: $1: BUILD FAILED"; head -3 "$tmp/err" | sed 's/^/    /'
+      if [ "$(wc -l < "$tmp/err" | tr -d ' ')" -gt 8 ]; then
+        echo "    ..."; tail -5 "$tmp/err" | sed 's/^/    /'
+      fi; } >&2
     failed="$failed $1"
 }
 
@@ -64,7 +71,16 @@ for lang in word c c0 rust go; do
     word) src="$tmp/p.w";  cmd="$WORD build $src -o $tmp/out" ;;
     c)    have gcc || continue;   src="$tmp/p.c";  cmd="gcc -O2 $src -o $tmp/out" ;;
     c0)   have gcc || continue;   src="$tmp/p.c";  cmd="gcc -O0 $src -o $tmp/out" ;;
-    rust) have rustc || continue; src="$tmp/p.rs"; cmd="rustc -O -o $tmp/out $src" ;;
+    # rustc gets a bigger stack than its default. N functions that each call
+    # the one before are N levels deep to its optimizer, and at 4,000 rustc
+    # 1.100.1 runs off the end of its own stack: it dies with SIGSEGV, says
+    # "rustc unexpectedly overflowed its stack! this is a bug" and names
+    # RUST_MIN_STACK as the way round it. It does that at its default and at
+    # 16 MiB, and builds the file from 32 MiB up, in the same 1.3 s whatever
+    # the size, so the row is still rustc's speed. The compiler GitHub's
+    # runner had on 2026-10-01 got through without it. 256 MiB is eight times
+    # what it takes today.
+    rust) have rustc || continue; src="$tmp/p.rs"; cmd="env RUST_MIN_STACK=268435456 rustc -O -o $tmp/out $src" ;;
     go)   have go || continue;    src="$tmp/p.go"; cmd="go build -o $tmp/out $src" ;;
   esac
   lines=$(wc -l < "$src" | tr -d ' ')
